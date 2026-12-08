@@ -168,3 +168,18 @@ def test_index_survives_restart(procs, store):
     assert procs2.write_procedure("hello")["result"] == "written"
     with open(procs.checkout_dir / ".pyri-mcp.json") as f:
         assert "hello" in json.load(f)["procedures"]
+
+
+def test_crlf_is_stored_as_lf(procs, store):
+    path = procs.read_procedure("hello")["path"]
+    with open(path, "rb") as f:
+        assert b"\r" not in f.read()
+    [p] = [p for p in procs.list_procedures() if p["name"] == "hello"]
+    assert p["checkout"]["local_changes"] is False
+
+    # An editor that saves with Windows line endings
+    with open(path, "wb") as f:
+        f.write(b"def hello():\r\n    print('crlf')\r\n")
+    assert procs.write_procedure("hello")["result"] == "written"
+    assert store.vars[("procedure", "hello")][0] == "def hello():\n    print('crlf')\n"
+    assert procs.release_procedure("hello")["released"]

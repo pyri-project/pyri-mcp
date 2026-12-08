@@ -109,8 +109,10 @@ class Procedures:
         return self.checkout_dir / f"{name}.py"
 
     def _read_file(self, name: str) -> Optional[str]:
+        """The file's text, with its line endings as \n (an editor on Windows may save \r\n): procedures are
+        stored with \n"""
         try:
-            with open(self.path(name), encoding="utf-8", newline="") as f:
+            with open(self.path(name), encoding="utf-8") as f:
                 return f.read()
         except FileNotFoundError:
             return None
