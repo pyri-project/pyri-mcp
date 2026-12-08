@@ -1,0 +1,49 @@
+name: CI
+
+# Pushes to main, and pull requests (pushes to their branches run through the pull request, not twice)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # The pre-commit checks (formatting, lint and file hygiene); run them locally with `pre-commit run --all-files`
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.14'
+    - name: pre-commit
+      env:
+        SKIP: no-commit-to-branch
+      run: |
+        python -m pip install pre-commit
+        pre-commit run --all-files --show-diff-on-failure
+
+  # The unit tests, with a fake variable storage. pyri-common comes from pyri-core's master, until 0.5 is on PyPI.
+  # The integration tests (pyri-integration-tests, tests/test_mcp.py) run the server against the real services.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.11', '3.12', '3.13', '3.14']
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+      with:
+        repository: pyri-project/pyri-core
+        path: pyri-core
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install
+      shell: bash
+      run: python -m pip install ./pyri-core/pyri-common ".[test]"
+    - name: Test
+      shell: bash
+      run: python -m pytest -v
