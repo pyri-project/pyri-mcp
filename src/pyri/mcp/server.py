@@ -24,14 +24,15 @@ Everything is in radians and meters.
 
 To edit a PyRI procedure: read_procedure checks it out to a local file and returns its path. Edit that file with your
 normal file tools, then call write_procedure to save it to PyRI (it checks the source and refuses if the procedure
-changed in PyRI since the checkout). Call release_procedure when done. To create a procedure, read_procedure a new
-name: it starts a new file."""
+changed in PyRI since the checkout, or was renamed: then it says the new name). Call release_procedure when done.
+To create a procedure, read_procedure a new name: it starts a new file."""
 
 Filter = Annotated[
     Optional[dict[str, Any]],
     Field(
-        description="Optional MongoDB-style query on each variable (name, datatype, doc, tags, created_on, updated_on, "
-        'per_configuration, ...), for example {"tags": "kind:joint_pose"} or {"name": {"$in": ["a", "b"]}}. '
+        description="Optional MongoDB-style query on each variable (name, uid, datatype, doc, tags, created_on, "
+        "updated_on, per_configuration, source.name, source.uuid, updated_by.name, ...), for example "
+        '{"tags": "kind:joint_pose"}, {"name": {"$in": ["a", "b"]}} or {"source.name": "camera1"}. '
         "$regex is not allowed."
     ),
 ]
@@ -56,14 +57,16 @@ def create_server(store: VariableStore, checkout_dir) -> MCPServer:
 
     @mcp.tool(annotations=read_only)
     async def list_procedures(filter: Filter = None) -> list[dict]:
-        """List the PyRI procedures: name, kind ("pyri" or "blockly"), doc, tags and updated_on. A procedure that is
-        checked out also has "checkout": its local file and whether it has changes not yet written to PyRI."""
+        """List the PyRI procedures: name, uid, kind ("pyri" or "blockly"), doc, tags and updated_on. The uid stays the
+        same when a procedure is renamed. A procedure that is checked out also has "checkout": its local file and
+        whether it has changes not yet written to PyRI."""
         return await run(procedures.list_procedures, filter)
 
     @mcp.tool(annotations=read_only)
     async def list_globals(filter: Filter = None) -> list[dict]:
-        """List the PyRI global variables: name, datatype, doc, tags, per_configuration, configuration and
-        updated_on. Values are not included."""
+        """List the PyRI global variables: name, uid, datatype, doc, tags, per_configuration, configuration and
+        updated_on, and, when known, source (where the value came from, such as the camera of an image) and
+        updated_by (the Robot Raconteur node that last changed it). Values are not included."""
         return await run(procedures.list_globals, filter)
 
     @mcp.tool(annotations=read_only)

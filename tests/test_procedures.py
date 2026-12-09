@@ -183,3 +183,51 @@ def test_crlf_is_stored_as_lf(procs, store):
     assert procs.write_procedure("hello")["result"] == "written"
     assert store.vars[("procedure", "hello")][0] == "def hello():\n    print('crlf')\n"
     assert procs.release_procedure("hello")["released"]
+
+
+def test_uids_listed(procs, store):
+    uid = store.vars[("procedure", "hello")][1].uid
+    assert {p["name"]: p["uid"] for p in procs.list_procedures()}["hello"] == uid
+    assert procs.read_procedure("hello")["uid"] == uid
+    assert all(len(g["uid"]) == 16 for g in procs.list_globals())
+
+
+def test_renamed_elsewhere(procs, store):
+    path = procs.read_procedure("hello")["path"]
+    with open(path, "w") as f:
+        f.write("def hello():\n    print('mine')\n")
+    store.rename("procedure", "hello", "hi")
+    with pytest.raises(ConflictError, match="renamed in PyRI to hi"):
+        procs.write_procedure("hello")
+    assert ("procedure", "hello") not in store.vars
+    # force creates hello again, as a new procedure
+    assert procs.write_procedure("hello", force=True)["result"] == "created"
+    assert store.vars[("procedure", "hello")][1].uid != store.vars[("procedure", "hi")][1].uid
+
+
+def test_deleted_and_created_again_elsewhere(procs, store):
+    procs.read_procedure("hello")
+    old_uid = store.vars[("procedure", "hello")][1].uid
+    del store.vars[("procedure", "hello")]
+    store.put("procedure", "hello", "def hello():\n    print('new')\n", ["procedure:pyri"])
+    assert store.vars[("procedure", "hello")][1].uid != old_uid
+    with open(procs.path("hello"), "w") as f:
+        f.write("def hello():\n    print('mine')\n")
+    with pytest.raises(ConflictError, match="deleted and created again"):
+        procs.write_procedure("hello")
+    assert procs.write_procedure("hello", force=True)["result"] == "written"
+    # The checkout now follows the new procedure
+    with open(procs.path("hello"), "w") as f:
+        f.write("def hello():\n    print('mine again')\n")
+    assert procs.write_procedure("hello")["result"] == "written"
+
+
+def test_checkout_without_uid_still_writes(procs, store):
+    # An index written by an older pyri-mcp has no uid
+    procs.read_procedure("hello")
+    index = json.loads((procs.checkout_dir / ".pyri-mcp.json").read_text())
+    del index["procedures"]["hello"]["uid"]
+    (procs.checkout_dir / ".pyri-mcp.json").write_text(json.dumps(index))
+    with open(procs.path("hello"), "w") as f:
+        f.write("def hello():\n    print('mine')\n")
+    assert procs.write_procedure("hello")["result"] == "written"
