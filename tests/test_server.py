@@ -9,9 +9,15 @@ from pyri.mcp.store import datetime_utc_to_iso
 
 
 @pytest.fixture
-def server(store, tmp_path):
+def server(store, sandbox, tmp_path):
     """The server, for `async with Client(server) as client` in each test (an async fixture would enter and exit
     the client's task group in different tasks)"""
+    return create_server(store, tmp_path / "checkout", sandbox)
+
+
+@pytest.fixture
+def local_server(store, tmp_path):
+    """A server without the sandbox"""
     return create_server(store, tmp_path / "checkout")
 
 
@@ -33,11 +39,22 @@ async def test_tools_and_annotations(server):
             "read_procedure",
             "write_procedure",
             "release_procedure",
+            "run_procedure",
+            "list_user_modules",
+            "read_user_module",
+            "create_user_module",
+            "write_user_module",
+            "release_user_module",
+            "rename_user_module",
+            "delete_user_module",
         }
-        for name in ("list_procedures", "list_globals", "list_sandbox_functions"):
+        for name in ("list_procedures", "list_globals", "list_sandbox_functions", "list_user_modules"):
             assert tools[name].annotations.read_only_hint is True
-        assert tools["write_procedure"].annotations.destructive_hint is True
-        assert tools["read_procedure"].annotations.destructive_hint is False
+        for name in ("write_procedure", "write_user_module", "rename_user_module", "delete_user_module"):
+            assert tools[name].annotations.destructive_hint is True
+        for name in ("read_procedure", "read_user_module"):
+            assert tools[name].annotations.destructive_hint is False
+        assert tools["run_procedure"].annotations.open_world_hint is True
 
 
 async def test_round_trip(server, store):
@@ -63,8 +80,8 @@ async def test_filter(server):
         assert [g["name"] for g in gs] == ["pose1"]
 
 
-async def test_list_sandbox_functions(server):
-    async with Client(server) as client:
+async def test_list_sandbox_functions_local(local_server):
+    async with Client(local_server) as client:
         fs = _result(await client.call_tool("list_sandbox_functions", {"query": "global variable add"}))
         names = [f["name"] for f in fs]
         assert "global_variable_add" in names
@@ -73,6 +90,66 @@ async def test_list_sandbox_functions(server):
         assert "doc" not in f
         full = _result(await client.call_tool("list_sandbox_functions", {"query": "global_variable_add", "full": True}))
         assert any("persistence" in f["doc"] for f in full)
+
+
+async def test_list_sandbox_functions_from_sandbox(server, sandbox):
+    async with Client(server) as client:
+        fs = _result(await client.call_tool("list_sandbox_functions", {"query": "helper"}))
+        assert fs == [{"name": "um_helper", "signature": "um_helper(x)", "summary": "A user module helper"}]
+        # Without the sandbox: the local plugins
+        sandbox.available = False
+        fs = _result(await client.call_tool("list_sandbox_functions", {"query": "helper"}))
+        assert "um_helper" not in [f["name"] for f in fs]
+        assert "global_variable_add" in [
+            f["name"] for f in _result(await client.call_tool("list_sandbox_functions", {}))
+        ]
+
+
+async def test_run_procedure(server, sandbox):
+    async with Client(server) as client:
+        r = _result(await client.call_tool("run_procedure", {"name": "cell.go", "params": [3, 1.5, True, "x"]}))
+        assert r["status"] == "success"
+        assert r["printed"] == ["ran"]
+        assert sandbox.runs == [("cell.go", ["3", "1.5", "true", "x"], 60.0)]
+
+        _result(await client.call_tool("run_procedure", {"name": "hello", "timeout": 1e6}))
+        assert sandbox.runs[-1] == ("hello", [], 3600.0)
+
+        r = await client.call_tool("run_procedure", {"name": "a.b.c"})
+        assert r.is_error and "Invalid procedure name" in r.content[0].text
+
+        sandbox.run_result = {"name": "hello", "status": "failed", "result_code": None, "printed": [], "error": "boom"}
+        r = _result(await client.call_tool("run_procedure", {"name": "hello"}))
+        assert r["status"] == "failed" and r["error"] == "boom"
+
+        sandbox.available = False
+        r = await client.call_tool("run_procedure", {"name": "hello"})
+        assert r.is_error and "sandbox" in r.content[0].text
+
+
+async def test_run_procedure_without_sandbox(local_server):
+    async with Client(local_server) as client:
+        r = await client.call_tool("run_procedure", {"name": "hello"})
+        assert r.is_error and "no connection to the PyRI sandbox" in r.content[0].text
+
+
+async def test_user_module_tools(server, store):
+    async with Client(server) as client:
+        [m] = _result(await client.call_tool("list_user_modules", {}))
+        assert m["name"] == "cell" and m["procedures"] == ["cell.go"]
+        r = _result(await client.call_tool("read_user_module", {"name": "cell"}))
+        with open(r["path"], "w") as f:
+            f.write("BROKEN\n")
+        w = _result(await client.call_tool("write_user_module", {"name": "cell"}))
+        assert w["diagnostics"] == ['User module "cell" failed to load:\nBROKEN']
+        assert _result(await client.call_tool("release_user_module", {"name": "cell"}))["released"]
+        r = _result(await client.call_tool("create_user_module", {"name": "tools", "doc": "Tools"}))
+        assert r["path"].endswith("tools.py")
+        assert _result(await client.call_tool("rename_user_module", {"name": "tools", "new_name": "tools2"}))["renamed"]
+        assert _result(await client.call_tool("delete_user_module", {"name": "tools2"}))["deleted"]
+        assert ("user_module", "tools2") not in store.vars
+        r = await client.call_tool("read_user_module", {"name": "Bad"})
+        assert r.is_error and "Invalid user module name" in r.content[0].text
 
 
 def test_datetime_utc_to_iso():

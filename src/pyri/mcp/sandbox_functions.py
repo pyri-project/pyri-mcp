@@ -1,11 +1,21 @@
-"""The sandbox functions that procedures can call, from the PyRI plugins installed here."""
+"""The sandbox functions that procedures can call: from the PyRI sandbox (the plugins and the user modules), or from
+the PyRI plugins installed here when the sandbox can't be reached."""
 
 import inspect
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 _lock = threading.Lock()
 _functions: Optional[Dict[str, dict]] = None
+
+
+def _entry(name: str, signature: str, doc: str) -> dict:
+    return {
+        "name": name,
+        "signature": signature,
+        "summary": doc.strip().split("\n\n")[0].replace("\n", " "),
+        "doc": doc,
+    }
 
 
 def _describe(name, fn) -> dict:
@@ -13,16 +23,11 @@ def _describe(name, fn) -> dict:
         sig = str(inspect.signature(fn))
     except (TypeError, ValueError):
         sig = "(...)"
-    doc = inspect.getdoc(fn) or ""
-    return {
-        "name": name,
-        "signature": f"{name}{sig}",
-        "summary": doc.strip().split("\n\n")[0].replace("\n", " "),
-        "doc": doc,
-    }
+    return _entry(name, f"{name}{sig}", inspect.getdoc(fn) or "")
 
 
-def all_functions() -> Dict[str, dict]:
+def local_functions() -> Dict[str, dict]:
+    """The functions of the PyRI plugins installed where pyri-mcp runs"""
     global _functions
     with _lock:
         if _functions is None:
@@ -32,10 +37,21 @@ def all_functions() -> Dict[str, dict]:
         return _functions
 
 
-def list_sandbox_functions(query: Optional[str] = None, full: bool = False) -> List[dict]:
+def from_sandbox(functions: Iterable[dict]) -> Dict[str, dict]:
+    """The sandbox's getf_sandbox_functions() entries ({name, full_signature, docstring})"""
+    ret = {}
+    for f in functions:
+        name = f.get("name", "")
+        ret[name] = _entry(name, f.get("full_signature") or f"{name}(...)", f.get("docstring") or "")
+    return dict(sorted(ret.items()))
+
+
+def list_sandbox_functions(
+    query: Optional[str] = None, full: bool = False, functions: Optional[Dict[str, dict]] = None
+) -> List[dict]:
     words = (query or "").lower().split()
     ret = []
-    for d in all_functions().values():
+    for d in (local_functions() if functions is None else functions).values():
         text = (d["name"] + " " + d["doc"]).lower()
         if all(w in text for w in words):
             ret.append(d if full else {k: d[k] for k in ("name", "signature", "summary")})

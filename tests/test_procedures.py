@@ -78,7 +78,7 @@ def test_new_procedure(procs, store):
 
     w = procs.write_procedure("move_it")
     assert w["result"] == "created"
-    assert ("add", "move_it", ("procedure:pyri",), "User defined procedure") in store.calls
+    assert ("add", "procedure", "move_it", ("procedure:pyri",), "User defined procedure") in store.calls
     assert procs.release_procedure("move_it")["released"]
 
 
@@ -138,7 +138,7 @@ def test_bad_source(procs, store, src, match):
         f.write(src)
     with pytest.raises(ProcedureError, match=match):
         procs.write_procedure("hello")
-    assert ("set", "hello") not in store.calls
+    assert ("set", "procedure", "hello") not in store.calls
 
 
 def test_blockly_refused(procs):
@@ -149,7 +149,8 @@ def test_blockly_refused(procs):
 @pytest.mark.parametrize("name", ["../evil", "1abc", "a-b", "", "a/b", "a.b"])
 def test_bad_names(procs, name):
     for fn in (procs.read_procedure, procs.write_procedure, procs.release_procedure):
-        with pytest.raises(ProcedureError, match="Invalid procedure name"):
+        # read_procedure tells that a.b is a user module procedure, edited as its module
+        with pytest.raises(ProcedureError, match="Invalid procedure name|read_user_module"):
             fn(name)
 
 

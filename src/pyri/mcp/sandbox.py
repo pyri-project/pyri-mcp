@@ -1,0 +1,197 @@
+"""The PyRI sandbox, as pyri-mcp uses it: what procedures can call, the user modules' diagnostics, and running
+procedures.
+
+`Sandbox` is the interface the tools use. `RRSandbox` implements it as a Robot Raconteur client of the sandbox service,
+found through the device manager. The methods are blocking and thread-safe. Tests use a fake with the same methods.
+"""
+
+import json
+import re
+import threading
+import time
+from typing import List, Optional, Protocol, Sequence
+
+from .store import DeviceManagerConnection, StoreError, _error_message, call_rr
+
+PROCEDURE_NAME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)?")
+
+# tech.pyri.sandbox.ProcedureOutputTypeCode
+OUTPUT_OUTPUT = 1
+OUTPUT_ERROR = 4
+
+
+class Sandbox(Protocol):
+    def procedures(self) -> List[dict]:
+        """[{name, kind (pyri, blockly or module), module, parameters: [{name, type}], doc}]"""
+        ...
+
+    def sandbox_functions(self) -> List[dict]:
+        """[{name, full_signature, docstring}]: the plugin and user module sandbox functions"""
+        ...
+
+    def user_module_diagnostics(self) -> List[str]: ...
+
+    def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
+        """Run a procedure. Returns {name, status (success, failed or timeout), result_code, printed, error}"""
+        ...
+
+
+class _OutputReader:
+    """Reads the sandbox output (getf_output) in a thread while a procedure runs, so that a failed run still gives what
+    it printed and its traceback. Best effort: the output is a shared stream, without the run's number."""
+
+    def __init__(self, sandbox_client):
+        self.items = []
+        self._gen = sandbox_client.getf_output()
+        self._lock = threading.Lock()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._closed:
+            try:
+                lst = self._gen.Next()
+            except Exception:
+                return
+            with self._lock:
+                self.items.extend(lst.output_list or [])
+
+    def wait_for(self, pred, timeout):
+        t_end = time.monotonic() + timeout
+        while time.monotonic() < t_end:
+            with self._lock:
+                if any(pred(o) for o in self.items):
+                    return
+            time.sleep(0.05)
+
+    def close(self):
+        self._closed = True
+        try:
+            self._gen.Close()
+        except Exception:
+            pass
+        with self._lock:
+            return list(self.items)
+
+
+def params_to_strings(params) -> List[str]:
+    """execute_procedure takes strings: module procedures convert them to their parameters' annotated types"""
+    ret = []
+    for p in params or []:
+        if isinstance(p, bool):
+            ret.append("true" if p else "false")
+        elif isinstance(p, (int, float, str)):
+            ret.append(str(p))
+        else:
+            raise StoreError(f"Procedure parameters must be strings, numbers or booleans, not {p!r}")
+    return ret
+
+
+class RRSandbox:
+    """The sandbox service, through the PyRI device manager"""
+
+    # The time the output reader gets to start following the output before the procedure starts
+    OUTPUT_READER_HEAD_START = 0.5
+
+    def __init__(self, connection: DeviceManagerConnection):
+        self.connection = connection
+
+    def _client(self):
+        return self.connection.client("sandbox", "the PyRI sandbox")
+
+    def _json(self, fn_name):
+        c = self._client()
+        try:
+            text = call_rr(lambda: getattr(c, fn_name)())
+        except AttributeError as e:
+            raise StoreError(
+                f"The PyRI sandbox has no {fn_name}(): it is older than pyri-mcp, update PyRI (pyri-core)"
+            ) from e
+        return json.loads(text)
+
+    def procedures(self) -> List[dict]:
+        return self._json("getf_procedures")
+
+    def sandbox_functions(self) -> List[dict]:
+        return self._json("getf_sandbox_functions").get("all_functions", [])
+
+    def user_module_diagnostics(self) -> List[str]:
+        return self._json("getf_user_module_diagnostics")
+
+    def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
+        c = self._client()
+        reader = _OutputReader(c)
+        time.sleep(self.OUTPUT_READER_HEAD_START)
+        ret = {"name": name, "status": None, "result_code": None, "printed": [], "error": None}
+        try:
+            try:
+                gen = call_rr(lambda: c.execute_procedure(name, list(params)))
+            except StoreError as e:
+                gen = None
+                ret.update(status="failed", error=str(e))
+
+            if gen is not None:
+                done = threading.Event()
+                result = {}
+
+                def handler(res, err):
+                    result["res"], result["err"] = res, err
+                    done.set()
+
+                gen.AsyncNext(None, handler, -1)
+                if not done.wait(timeout):
+                    ret["status"] = "timeout"
+                    try:
+                        gen.Abort()
+                    except Exception:
+                        pass
+                    done.wait(10)
+                err = result.get("err")
+                res = result.get("res")
+                if ret["status"] is None:
+                    if err is None and res is not None:
+                        ret.update(status="success", result_code=res.result_code, printed=list(res.printed or []))
+                        try:
+                            gen.Close()
+                        except Exception:
+                            pass
+                    else:
+                        ret.update(status="failed", error=_rr_error_text(err))
+        finally:
+            failed_prefix = f'Execute procedure "{name}" failed'
+            if ret["status"] != "success":
+                reader.wait_for(lambda o: o.output.startswith(failed_prefix), 2.0)
+            outputs = reader.close()
+
+        if ret["status"] != "success":
+            mine = [o for o in outputs if o.procedure_name == name or (list(o.call_path or [])[:1] == [name])]
+            ret["printed"] = [o.output for o in mine if o.output_type == OUTPUT_OUTPUT]
+            failed = [o.output for o in mine if o.output_type == OUTPUT_ERROR and o.output.startswith(failed_prefix)]
+            if ret["status"] == "timeout":
+                ret["error"] = f"The procedure didn't finish in {timeout:g} s and was stopped"
+            elif failed:
+                # The traceback, which the exception's message doesn't have
+                ret["error"] = failed[-1]
+            other_errors = [o.output for o in mine if o.output_type == OUTPUT_ERROR and o.output not in failed]
+            if other_errors:
+                ret["diagnostics"] = other_errors
+        return ret
+
+
+def _rr_error_text(err) -> str:
+    if err is None:
+        return "The procedure failed"
+    errorname = getattr(err, "errorname", "") or ""
+    msg = _error_message(err)
+    return f"{errorname}: {msg}" if errorname else msg
+
+
+def check_procedure_name(name: str) -> Optional[str]:
+    """An error message if name can't be a procedure's name (name or module.name)"""
+    if not isinstance(name, str) or not PROCEDURE_NAME_RE.fullmatch(name):
+        return (
+            f"Invalid procedure name {name!r}: a stored procedure's name, or module.procedure for a user module "
+            "procedure"
+        )
+    return None
