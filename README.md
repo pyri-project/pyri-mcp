@@ -81,6 +81,9 @@ A user module is a single file of normal, unrestricted Python, stored in the PyR
 uses the decorators of `pyri.user_module`:
 
 ```python
+"""The user module named cell"""
+
+from pyri.robotics.sandbox_functions import robot_movej  # the plugins' functions are imported like any Python
 from pyri.user_module import procedure, sandbox_function
 from pyri_user_modules import cell_config  # another user module
 
