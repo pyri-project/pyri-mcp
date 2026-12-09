@@ -1,8 +1,8 @@
 """The PyRI variable storage, as pyri-mcp uses it.
 
 `VariableStore` is the interface the tools use. `RRVariableStore` implements it as a Robot Raconteur client of the
-variable storage service, found through the device manager. The methods are blocking: the server calls them in a
-thread. Tests use a fake with the same methods.
+variable storage service, found through the device manager (`DeviceManagerConnection`, which the sandbox client
+shares). The methods are blocking: the server calls them in a thread. Tests use a fake with the same methods.
 """
 
 import datetime
@@ -69,9 +69,15 @@ class VariableStore(Protocol):
         """The info of the variable with a uid, whatever its name now. Raises VariableNotFound."""
         ...
 
-    def add_procedure(self, name: str, src: str, tags: List[str], doc: str) -> None: ...
+    def add_string_variable(self, device: str, name: str, src: str, tags: List[str], doc: str) -> None:
+        """Add a constant string variable, such as a procedure or a user module. Fails if it exists."""
+        ...
 
-    def set_procedure(self, name: str, src: str) -> None: ...
+    def set_string_variable(self, device: str, name: str, src: str) -> None: ...
+
+    def rename_variable(self, device: str, name: str, new_name: str) -> None: ...
+
+    def delete_variable(self, device: str, name: str) -> None: ...
 
 
 def datetime_utc_to_iso(t) -> str:
@@ -109,9 +115,9 @@ def _error_message(e: Exception) -> str:
     return getattr(e, "message", None) or str(e)
 
 
-class RRVariableStore:
-    """The variable storage service, through the PyRI device manager. It connects on first use, so that the MCP server
-    starts even while PyRI isn't running, and the subscription reconnects when the services restart."""
+class DeviceManagerConnection:
+    """The PyRI device manager, and the clients of its devices. It connects on first use, so that the MCP server starts
+    even while PyRI isn't running, and the subscriptions reconnect when the services restart."""
 
     def __init__(
         self,
@@ -121,7 +127,7 @@ class RRVariableStore:
     ):
         self._device_manager_url = device_manager_url
         self._device_manager_identifier = device_manager_identifier
-        self._timeout = timeout
+        self.timeout = timeout
         self._lock = threading.Lock()
         self._device_manager = None
 
@@ -130,7 +136,8 @@ class RRVariableStore:
             return f"the device manager at {self._device_manager_url}"
         return f"the device manager found by discovery ({self._device_manager_identifier or 'pyri_device_manager'})"
 
-    def _client(self):
+    def client(self, device: str, what: str):
+        """The client of a PyRI device (such as variable_storage or sandbox). what: the service, for messages"""
         from RobotRaconteur.Client import RRN  # noqa: F401 (sets up the client node and its transports)
         from pyri.device_manager_client import DeviceManagerClient
 
@@ -143,25 +150,44 @@ class RRVariableStore:
                 )
             dm = self._device_manager
         try:
-            dm.refresh_devices(self._timeout)
-            dm.connect_device("variable_storage")
-            return dm.get_device_client("variable_storage", self._timeout)
+            dm.refresh_devices(self.timeout)
+            dm.connect_device(device)
+            return dm.get_device_client(device, self.timeout)
         except Exception as e:
             raise ServiceUnavailable(
-                f"Could not connect to the PyRI variable storage through {self._where()}. Is PyRI running? "
-                f"({_error_message(e)})"
+                f"Could not connect to {what} through {self._where()}. Is PyRI running? ({_error_message(e)})"
             ) from e
 
-    def _call(self, fn):
-        import RobotRaconteur as RR
 
-        try:
-            return fn()
-        except RR.RobotRaconteurException as e:
-            errorname = getattr(e, "errorname", "") or ""
-            if errorname.endswith("VariableNotFound"):
-                raise VariableNotFound(_error_message(e)) from e
-            raise StoreError(f"{errorname}: {_error_message(e)}" if errorname else _error_message(e)) from e
+def call_rr(fn):
+    """Call a Robot Raconteur function, turning its errors into StoreError"""
+    import RobotRaconteur as RR
+
+    try:
+        return fn()
+    except RR.RobotRaconteurException as e:
+        errorname = getattr(e, "errorname", "") or ""
+        if errorname.endswith("VariableNotFound"):
+            raise VariableNotFound(_error_message(e)) from e
+        raise StoreError(f"{errorname}: {_error_message(e)}" if errorname else _error_message(e)) from e
+
+
+class RRVariableStore:
+    """The variable storage service, through the PyRI device manager"""
+
+    def __init__(
+        self,
+        device_manager_url: Optional[str] = None,
+        device_manager_identifier: Optional[str] = None,
+        timeout: float = 10.0,
+        connection: Optional[DeviceManagerConnection] = None,
+    ):
+        self.connection = connection or DeviceManagerConnection(device_manager_url, device_manager_identifier, timeout)
+
+    def _client(self):
+        return self.connection.client("variable_storage", "the PyRI variable storage")
+
+    _call = staticmethod(call_rr)
 
     @staticmethod
     def _info(info) -> VariableInfo:
@@ -195,19 +221,27 @@ class RRVariableStore:
         c = self._client()
         return self._info(self._call(lambda: c.getf_variable_info_by_uid(uid)))
 
-    def add_procedure(self, name: str, src: str, tags: List[str], doc: str) -> None:
+    def add_string_variable(self, device: str, name: str, src: str, tags: List[str], doc: str) -> None:
         import RobotRaconteur as RR
         from RobotRaconteur.Client import RRN
         from pyri.util.variable_storage import new_variable_definition
 
         c = self._client()
         d = new_variable_definition(
-            RRN, c, "procedure", name, "string", RR.VarValue(src, "string"), tags, persistence="const", doc=doc
+            RRN, c, device, name, "string", RR.VarValue(src, "string"), tags, persistence="const", doc=doc
         )
         self._call(lambda: c.add_variable3(d, False))
 
-    def set_procedure(self, name: str, src: str) -> None:
+    def set_string_variable(self, device: str, name: str, src: str) -> None:
         import RobotRaconteur as RR
 
         c = self._client()
-        self._call(lambda: c.setf_variable_value("procedure", name, RR.VarValue(src, "string")))
+        self._call(lambda: c.setf_variable_value(device, name, RR.VarValue(src, "string")))
+
+    def rename_variable(self, device: str, name: str, new_name: str) -> None:
+        c = self._client()
+        self._call(lambda: c.rename_variable(device, name, new_name))
+
+    def delete_variable(self, device: str, name: str) -> None:
+        c = self._client()
+        self._call(lambda: c.delete_variable(device, name))

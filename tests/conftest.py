@@ -1,8 +1,9 @@
+import inspect
 import itertools
 
 import pytest
 
-from pyri.mcp.store import VariableInfo, VariableNotFound, StoreError
+from pyri.mcp.store import ServiceUnavailable, StoreError, VariableInfo, VariableNotFound
 
 
 class FakeStore:
@@ -68,16 +69,108 @@ class FakeStore:
                 return info
         raise VariableNotFound(f"No variable has the uid {uid!r}")
 
-    def add_procedure(self, name, src, tags, doc):
-        self.calls.append(("add", name, tuple(tags), doc))
-        if ("procedure", name) in self.vars:
+    def add_string_variable(self, device, name, src, tags, doc):
+        self.calls.append(("add", device, name, tuple(tags), doc))
+        if (device, name) in self.vars:
             raise StoreError(f"Variable {name} already exists")
-        self.put("procedure", name, src, tags, doc=doc)
+        self.put(device, name, src, tags, doc=doc)
 
-    def set_procedure(self, name, src):
-        self.calls.append(("set", name))
-        value, info = self.get_variable("procedure", name)
-        self.put("procedure", name, src, info.tags, doc=info.doc)
+    def set_string_variable(self, device, name, src):
+        self.calls.append(("set", device, name))
+        value, info = self.get_variable(device, name)
+        self.put(device, name, src, info.tags, doc=info.doc)
+
+    def rename_variable(self, device, name, new_name):
+        self.calls.append(("rename", device, name, new_name))
+        self.get_variable(device, name)
+        if (device, new_name) in self.vars:
+            raise StoreError(f"Variable {new_name} already exists")
+        self.rename(device, name, new_name)
+
+    def delete_variable(self, device, name):
+        self.calls.append(("delete", device, name))
+        self.get_variable(device, name)
+        del self.vars[(device, name)]
+
+
+class FakeSandbox:
+    """The sandbox's lists, from the fake store: a user module "fails to load" if its source contains "BROKEN".
+    Runs are recorded and answered from `runs`."""
+
+    def __init__(self, store):
+        self.store = store
+        self.runs = []
+        self.run_result = None
+        self.available = True
+
+    def _check(self):
+        if not self.available:
+            raise ServiceUnavailable("Could not connect to the PyRI sandbox")
+
+    def _modules(self):
+        return {
+            info.name: value
+            for (device, _), (value, info) in sorted(self.store.vars.items())
+            if device == "user_module" and "user_module:python" in info.tags
+        }
+
+    def procedures(self):
+        self._check()
+        ret = []
+        for (device, name), (value, info) in sorted(self.store.vars.items()):
+            if device == "procedure":
+                kind = "blockly" if "procedure:blockly" in info.tags else "pyri"
+                ret.append({"name": name, "kind": kind, "module": None, "parameters": [], "doc": ""})
+        for m, src in self._modules().items():
+            if "BROKEN" in src:
+                continue
+            for line in src.splitlines():
+                if line.startswith("def ") and "@procedure" in src:
+                    fn = line[4 : line.index("(")]
+                    ret.append(
+                        {
+                            "name": f"{m}.{fn}",
+                            "kind": "module",
+                            "module": m,
+                            "parameters": [{"name": "n", "type": "int"}],
+                            "doc": "",
+                        }
+                    )
+        return ret
+
+    def sandbox_functions(self):
+        self._check()
+        return [
+            {"name": "global_variable_add", "full_signature": "global_variable_add(global_name, ...)", "docstring": ""},
+            {"name": "um_helper", "full_signature": "um_helper(x)", "docstring": "A user module helper\n\nMore."},
+        ]
+
+    def user_module_diagnostics(self):
+        self._check()
+        return [f'User module "{m}" failed to load:\nBROKEN' for m, src in self._modules().items() if "BROKEN" in src]
+
+    def run_procedure(self, name, params, timeout):
+        self._check()
+        self.runs.append((name, list(params), timeout))
+        return self.run_result or {
+            "name": name,
+            "status": "success",
+            "result_code": "SUCCESS",
+            "printed": ["ran"],
+            "error": None,
+        }
+
+
+def pytest_collection_modifyitems(items):
+    """Run the async tests with anyio (installed with mcp), whether or not pytest-asyncio is installed"""
+    for item in items:
+        if inspect.iscoroutinefunction(getattr(item, "function", None)):
+            item.add_marker(pytest.mark.anyio)
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 
 
 @pytest.fixture
@@ -87,4 +180,15 @@ def store():
     s.put("procedure", "blocks", '{"blocks": {}}', ["procedure:blockly"])
     s.put("globals", "pose1", [0.0, 1.0], ["kind:joint_pose"], datatype="double[]")
     s.put("globals", "count", [3.0], [], datatype="double")
+    s.put(
+        "user_module",
+        "cell",
+        '"""Cell"""\nfrom pyri.user_module import procedure\n\n@procedure\ndef go(n: int):\n    pass\n',
+        ["user_module:python"],
+    )
     return s
+
+
+@pytest.fixture
+def sandbox(store):
+    return FakeSandbox(store)

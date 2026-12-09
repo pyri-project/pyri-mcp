@@ -35,7 +35,8 @@ def main(argv=None):
     parser.add_argument(
         "--checkout-dir",
         default=os.path.join(".pyri", "procedures"),
-        help="Where procedures are checked out (default .pyri/procedures in the current folder)",
+        help="Where procedures are checked out (default .pyri/procedures in the current folder). User modules are "
+        "checked out to its user_modules folder",
     )
     args = parser.parse_args(argv)
 
@@ -48,11 +49,15 @@ def main(argv=None):
     import anyio
     from mcp.server.stdio import stdio_server
 
+    from .sandbox import RRSandbox
     from .server import create_server
-    from .store import RRVariableStore
+    from .store import DeviceManagerConnection, RRVariableStore
 
-    store = RRVariableStore(device_manager_url=url, device_manager_identifier=args.device_manager_identifier)
-    server = create_server(store, os.path.abspath(args.checkout_dir))
+    connection = DeviceManagerConnection(
+        device_manager_url=url, device_manager_identifier=args.device_manager_identifier
+    )
+    store = RRVariableStore(connection=connection)
+    server = create_server(store, os.path.abspath(args.checkout_dir), RRSandbox(connection))
 
     async def serve():
         async with stdio_server(stdout=anyio.wrap_file(mcp_out)) as (read_stream, write_stream):
