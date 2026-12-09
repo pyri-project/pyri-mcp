@@ -93,6 +93,8 @@ class RRSandbox:
 
     # The time the output reader gets to start following the output before the procedure starts
     OUTPUT_READER_HEAD_START = 0.5
+    # The time a procedure gets to stop after a timeout
+    STOP_TIMEOUT = 10.0
 
     def __init__(self, connection: DeviceManagerConnection):
         self.connection = connection
@@ -124,6 +126,7 @@ class RRSandbox:
         reader = _OutputReader(c)
         time.sleep(self.OUTPUT_READER_HEAD_START)
         ret = {"name": name, "status": None, "result_code": None, "printed": [], "error": None}
+        stopped = True
         try:
             try:
                 gen = call_rr(lambda: c.execute_procedure(name, list(params)))
@@ -146,7 +149,7 @@ class RRSandbox:
                         gen.Abort()
                     except Exception:
                         pass
-                    done.wait(10)
+                    stopped = done.wait(self.STOP_TIMEOUT)
                 err = result.get("err")
                 res = result.get("res")
                 if ret["status"] is None:
@@ -169,7 +172,14 @@ class RRSandbox:
             ret["printed"] = [o.output for o in mine if o.output_type == OUTPUT_OUTPUT]
             failed = [o.output for o in mine if o.output_type == OUTPUT_ERROR and o.output.startswith(failed_prefix)]
             if ret["status"] == "timeout":
-                ret["error"] = f"The procedure didn't finish in {timeout:g} s and was stopped"
+                if stopped:
+                    ret["error"] = f"The procedure didn't finish in {timeout:g} s and was stopped"
+                else:
+                    ret["error"] = (
+                        f"The procedure didn't finish in {timeout:g} s, and it didn't stop when asked to: the sandbox "
+                        "may still be running it (the sandbox stops a procedure when it calls a function; a loop "
+                        "that calls none can't be stopped). Stop it from the PyRI WebUI, or restart PyRI"
+                    )
             elif failed:
                 # The traceback, which the exception's message doesn't have
                 ret["error"] = failed[-1]
