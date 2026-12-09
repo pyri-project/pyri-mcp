@@ -1,7 +1,8 @@
 """Procedures checked out to files: the logic behind the procedure tools.
 
 A checkout is a file `<checkout_dir>/<name>.py` and an entry in the index `<checkout_dir>/.pyri-mcp.json`, which keeps
-the procedure's updated_on when it was read or last written and a hash of the text it had then. The index survives a
+the procedure's updated_on when it was read or last written, a hash of the text it had then, and the procedure's uid,
+which tells a rename or a re-created procedure from the one checked out. The index survives a
 restart of the server. The methods are blocking and not thread-safe: the server calls them one at a time.
 """
 
@@ -140,6 +141,7 @@ class Procedures:
         for info in sorted(infos, key=lambda i: i.name):
             p = {
                 "name": info.name,
+                "uid": info.uid,
                 "kind": procedure_kind(info.tags),
                 "doc": info.doc,
                 "tags": list(info.tags),
@@ -193,10 +195,11 @@ class Procedures:
             raise ProcedureError(f"{name} is not a PyRI procedure (tags {info.tags}, datatype {info.datatype})")
 
         self._write_file(name, value)
-        index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(value)}
+        index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(value), "uid": info.uid}
         self._save_index(index)
         return {
             "name": name,
+            "uid": info.uid,
             "path": str(self.path(name)),
             "new": False,
             "doc": info.doc,
@@ -224,6 +227,14 @@ class Procedures:
             current, info = None, None
 
         if info is None:
+            renamed_to = self._renamed_to(entry)
+            if renamed_to is not None and not force:
+                raise ConflictError(
+                    f"{name} was renamed in PyRI to {renamed_to} since it was checked out. To edit it under its new "
+                    f"name, call read_procedure for {renamed_to} (copy your local changes over first) and "
+                    f"release_procedure for {name}. Or call write_procedure with force=true to create {name} again, "
+                    "as a new procedure"
+                )
             if not entry.get("new") and not force:
                 raise ConflictError(
                     f"{name} was deleted in PyRI since it was checked out. Call write_procedure with force=true to "
@@ -237,6 +248,12 @@ class Procedures:
                 raise ConflictError(f"{name} in PyRI is now a {kind} procedure, not a PyRI one: it can't be replaced")
             if current == src:
                 action = "unchanged"
+            elif not entry.get("new") and entry.get("uid") and info.uid and info.uid != entry["uid"] and not force:
+                raise ConflictError(
+                    f"{name} was deleted and created again in PyRI since it was checked out: it is not the procedure "
+                    "that was checked out. Call read_procedure with overwrite_local=true to see it, or "
+                    "write_procedure with force=true to replace it"
+                )
             else:
                 if entry.get("new") and not force:
                     raise ConflictError(
@@ -262,13 +279,24 @@ class Procedures:
         except VariableNotFound:
             after, info = None, None
         if after == src and info is not None:
-            index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(src)}
+            index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(src), "uid": info.uid}
             ret["updated_on"] = info.updated_on
         else:
             index[name] = dict(entry, sha256=_hash(src), new=False)
             ret["warning"] = f"{name} changed again in PyRI right after the write"
         self._save_index(index)
         return ret
+
+    def _renamed_to(self, entry: dict) -> Optional[str]:
+        """The procedure's name now, if the checked-out procedure is still in PyRI under another name"""
+        uid = entry.get("uid")
+        if not uid:
+            return None
+        try:
+            info = self.store.get_variable_info_by_uid(uid)
+        except VariableNotFound:
+            return None
+        return info.name if info.device == PROCEDURE_DEVICE else None
 
     def release_procedure(self, name: str, discard: bool = False) -> dict:
         check_name(name)

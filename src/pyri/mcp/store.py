@@ -33,10 +33,17 @@ class VariableInfo:
     updated_on: str = ""
     per_configuration: bool = False
     configuration: str = ""
+    # The variable's uid: it stays the same when the variable is renamed or overwritten
+    uid: str = ""
+    # Where the value came from (such as the camera of an image), and the node that last changed the variable: each
+    # {"name", "uuid"}, or None when unknown
+    source: Optional[dict] = None
+    updated_by: Optional[dict] = None
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "name": self.name,
+            "uid": self.uid,
             "datatype": self.datatype,
             "doc": self.doc,
             "tags": list(self.tags),
@@ -44,6 +51,11 @@ class VariableInfo:
             "configuration": self.configuration,
             "updated_on": self.updated_on,
         }
+        if self.source:
+            d["source"] = dict(self.source)
+        if self.updated_by:
+            d["updated_by"] = dict(self.updated_by)
+        return d
 
 
 class VariableStore(Protocol):
@@ -51,6 +63,10 @@ class VariableStore(Protocol):
 
     def get_variable(self, device: str, name: str) -> Tuple[object, VariableInfo]:
         """The value and info, read together. Raises VariableNotFound."""
+        ...
+
+    def get_variable_info_by_uid(self, uid: str) -> VariableInfo:
+        """The info of the variable with a uid, whatever its name now. Raises VariableNotFound."""
         ...
 
     def add_procedure(self, name: str, src: str, tags: List[str], doc: str) -> None: ...
@@ -69,6 +85,24 @@ def datetime_utc_to_iso(t) -> str:
     nanoseconds = int(t["nanoseconds"])
     d = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
     return d.strftime("%Y-%m-%dT%H:%M:%S") + f".{nanoseconds:09d}Z"
+
+
+def identifier_to_dict(ident) -> Optional[dict]:
+    """A com.robotraconteur.identifier.Identifier as {"name", "uuid"}, or None if it is empty or missing"""
+    if ident is None:
+        return None
+    import uuid
+
+    name = getattr(ident, "name", "") or ""
+    u = getattr(ident, "uuid", None)
+    uuid_str = ""
+    if u is not None:
+        b = bytes(bytearray(u[0]["uuid_bytes"] if getattr(u, "shape", None) else u["uuid_bytes"]))
+        if any(b):
+            uuid_str = str(uuid.UUID(bytes=b))
+    if not name and not uuid_str:
+        return None
+    return {"name": name, "uuid": uuid_str}
 
 
 def _error_message(e: Exception) -> str:
@@ -140,6 +174,9 @@ class RRVariableStore:
             updated_on=datetime_utc_to_iso(info.updated_on),
             per_configuration=bool(info.per_configuration),
             configuration=info.configuration or "",
+            uid=getattr(info, "uid", "") or "",
+            source=identifier_to_dict(getattr(getattr(info, "source_info", None), "source", None)),
+            updated_by=identifier_to_dict(getattr(info, "updated_by", None)),
         )
 
     def query_variables_info(self, filter: dict) -> List[VariableInfo]:
@@ -153,6 +190,10 @@ class RRVariableStore:
         c = self._client()
         v = self._call(lambda: c.getf_variable(device, name))
         return v.value.data, self._info(v.info)
+
+    def get_variable_info_by_uid(self, uid: str) -> VariableInfo:
+        c = self._client()
+        return self._info(self._call(lambda: c.getf_variable_info_by_uid(uid)))
 
     def add_procedure(self, name: str, src: str, tags: List[str], doc: str) -> None:
         import RobotRaconteur as RR

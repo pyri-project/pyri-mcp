@@ -46,15 +46,16 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 
 | Tool | What it does |
 | --- | --- |
-| `list_procedures(filter?)` | The procedures: name, kind (`pyri` or `blockly`), doc, tags, `updated_on`, and the local file if checked out. |
-| `list_globals(filter?)` | The global variables: name, datatype, doc, tags, configuration, `updated_on`. No values. |
+| `list_procedures(filter?)` | The procedures: name, `uid`, kind (`pyri` or `blockly`), doc, tags, `updated_on`, and the local file if checked out. |
+| `list_globals(filter?)` | The global variables: name, `uid`, datatype, doc, tags, configuration, `updated_on`, and when known `source` and `updated_by`. No values. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs. |
 | `read_procedure(name)` | Check out a PyRI procedure to `<checkout-dir>/<name>.py`. A name that doesn't exist yet gives a new procedure. |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. |
 | `release_procedure(name, discard?)` | Delete the local file. Refused if it has changes that weren't written, unless `discard`. |
 
 `filter` is a MongoDB-style query on each variable, evaluated by the PyRI variable storage, for example
-`{"tags": "kind:joint_pose"}` or `{"name": {"$in": ["a", "b"]}}`. See the variable storage's `query_variables`.
+`{"tags": "kind:joint_pose"}`, `{"name": {"$in": ["a", "b"]}}` or `{"source.name": "camera1"}`. See the variable
+storage's `query_variables`.
 
 The functions listed by `list_sandbox_functions` are the ones of the PyRI plugins installed where pyri-mcp runs. Install
 the same plugins as the PyRI system (for example `pyri-robotics` and `pyri-vision`) to see all of them.
@@ -68,4 +69,6 @@ the same plugins as the PyRI system (for example `pyri-robotics` and `pyri-visio
 
 The variable storage has no locks: a checkout doesn't stop others from editing the procedure in the WebUI. The write
 checks that the procedure hasn't changed since the checkout (its `updated_on`), so a newer edit isn't overwritten
-silently.
+silently. The checkout also keeps the procedure's `uid`, which stays the same when it is renamed: if the procedure was
+renamed in PyRI since the checkout, the write says its new name, and if it was deleted and created again, the write
+says so, instead of treating it as the same procedure.
