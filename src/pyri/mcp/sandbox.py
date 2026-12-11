@@ -36,13 +36,15 @@ class Sandbox(Protocol):
         ...
 
     def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
-        """Run a procedure. Returns {name, status (success, failed or timeout), result_code, printed, error}"""
+        """Run a procedure. Returns {name, status (success, failed or timeout), result_code, printed, error,
+        run_number (the sandbox's number for the run, as in its output; None if it didn't start)}"""
         ...
 
 
 class _OutputReader:
     """Reads the sandbox output (getf_output) in a thread while a procedure runs, so that a failed run still gives what
-    it printed and its traceback. Best effort: the output is a shared stream, without the run's number."""
+    it printed and its traceback. The output is shared by every run: run_procedure keeps the outputs with its run's
+    number."""
 
     def __init__(self, sandbox_client):
         self.items = []
@@ -95,8 +97,6 @@ def params_to_strings(params) -> List[str]:
 class RRSandbox:
     """The sandbox service, through the PyRI device manager"""
 
-    # The time the output reader gets to start following the output before the procedure starts
-    OUTPUT_READER_HEAD_START = 0.5
     # The time a procedure gets to stop after a timeout
     STOP_TIMEOUT = 10.0
 
@@ -128,12 +128,13 @@ class RRSandbox:
     def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
         c = self._client()
         reader = _OutputReader(c)
-        time.sleep(self.OUTPUT_READER_HEAD_START)
-        ret = {"name": name, "status": None, "result_code": None, "printed": [], "error": None}
+        ret = {"name": name, "status": None, "result_code": None, "printed": [], "error": None, "run_number": None}
         stopped = True
         try:
             try:
                 gen = call_rr(lambda: c.execute_procedure(name, list(params)))
+                # The first status comes at once, before the run starts: the run's number, which its output carries
+                ret["run_number"] = call_rr(gen.Next).procedure_run_number
             except StoreError as e:
                 gen = None
                 ret.update(status="failed", error=str(e))
@@ -172,7 +173,11 @@ class RRSandbox:
             outputs = reader.close()
 
         if ret["status"] != "success":
-            mine = [o for o in outputs if o.procedure_name == name or (list(o.call_path or [])[:1] == [name])]
+            if ret["run_number"]:
+                mine = [o for o in outputs if o.procedure_run_number == ret["run_number"]]
+            else:
+                # execute_procedure itself failed: its error has no run
+                mine = [o for o in outputs if o.procedure_name == name and not o.procedure_run_number]
             ret["printed"] = [o.output for o in mine if o.output_type == OUTPUT_OUTPUT]
             failed = [o.output for o in mine if o.output_type == OUTPUT_ERROR and o.output.startswith(failed_prefix)]
             if ret["status"] == "timeout":

@@ -56,7 +56,7 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `read_procedure(name)` | Check out a PyRI procedure to `<checkout-dir>/<name>.py`. A name that doesn't exist yet gives a new procedure. |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. |
 | `release_procedure(name, discard?)` | Delete the local file. Refused if it has changes that weren't written, unless `discard`. |
-| `run_procedure(name, params?, timeout?)` | Run a stored procedure, or a user module procedure (`module.function`), in the sandbox. Returns `status` (`success`, `failed` or `timeout`), `result_code`, `printed` and, on failure, `error` (the traceback). It is stopped after `timeout` seconds (default 60). |
+| `run_procedure(name, params?, timeout?)` | Run a stored procedure, or a user module procedure (`module.function`), in the sandbox. Returns `status` (`success`, `failed` or `timeout`), `result_code`, `printed`, `run_number` (the sandbox's number for the run) and, on failure, `error` (the traceback). It is stopped after `timeout` seconds (default 60). |
 | `list_user_modules(filter?)` | The user modules: name, `uid`, doc, tags, `updated_on`, their `procedures`, their `diagnostics` (why one failed to load), and the local file if checked out. |
 | `read_user_module(name)` | Check out a user module to `<checkout-dir>/user_modules/<name>.py`. |
 | `create_user_module(name, doc?)` | Create a user module in PyRI from a short template, and check it out. |
