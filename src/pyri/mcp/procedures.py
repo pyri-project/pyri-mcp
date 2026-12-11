@@ -533,7 +533,7 @@ class Procedures:
         except (StoreError, ValueError):
             return None
 
-    def diagnostics(self, keep: Callable[[str], bool] = lambda d: True) -> dict:
+    def diagnostics(self, keep: Callable[[dict], bool] = lambda d: True) -> dict:
         """{"diagnostics": [...]} from the sandbox, or {"diagnostics_unavailable": why}"""
         if self.sandbox is None:
             return {"diagnostics_unavailable": "pyri-mcp has no connection to the PyRI sandbox"}
@@ -605,7 +605,7 @@ class Procedures:
 
     def write_procedure(self, name: str, force: bool = False) -> dict:
         ret = self.procedures.write(name, force)
-        ret.update(self.diagnostics(lambda d: f'"{name}"' in d))
+        ret.update(self.diagnostics(lambda d: f'"{name}"' in d["text"]))
         return ret
 
     def release_procedure(self, name: str, discard: bool = False) -> dict:
@@ -639,7 +639,7 @@ class Procedures:
                     p["name"] for p in sandbox_procs if p.get("kind") == "module" and p.get("module") == info.name
                 ]
             if diagnostics is not None:
-                m["diagnostics"] = [d for d in diagnostics if d.startswith(f'User module "{info.name}"')]
+                m["diagnostics"] = [d for d in diagnostics if d["text"].startswith(f'User module "{info.name}"')]
             if info.name in index:
                 m["checkout"] = self.modules.local_state(info.name, index[info.name])
             ret.append(m)

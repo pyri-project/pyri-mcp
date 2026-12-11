@@ -36,8 +36,9 @@ normal file tools, then call write_procedure to save it to PyRI (it checks the s
 changed in PyRI since the checkout, or was renamed: then it says the new name). Call release_procedure when done.
 To create a procedure, read_procedure a new name: it starts a new file.
 User modules work the same with read_user_module, write_user_module and release_user_module; create_user_module
-creates one. write_user_module returns the sandbox's diagnostics: a module that fails to load shows its traceback
-there. run_procedure runs a procedure (stored or module.function) and returns what it printed and its result."""
+creates one. write_user_module returns the sandbox's diagnostics: records with a one-line message, the full text
+(a module that fails to load shows its traceback), the source_type and source_name, the line and column (from 1; 0 if
+unknown) and the related sources in the traceback. run_procedure runs a procedure (stored or module.function) and returns what it printed and its result."""
 
 Filter = Annotated[
     Optional[dict[str, Any]],

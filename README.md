@@ -8,7 +8,7 @@ It can:
 * list procedures, user modules, globals and sandbox functions;
 * check out a PyRI (Python) procedure or a user module to a file, so that Claude edits it with its normal file tools;
 * write the file back to PyRI, refusing if it changed in PyRI since it was checked out, and report the sandbox's
-  diagnostics (a user module that fails to load shows its traceback);
+  diagnostics (a user module that fails to load shows its traceback, with the source, line and column);
 * release the checkout;
 * create, rename and delete user modules;
 * run a procedure (stored, or a user module procedure) and return what it printed, its result code, and the

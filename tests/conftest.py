@@ -147,7 +147,19 @@ class FakeSandbox:
 
     def user_module_diagnostics(self):
         self._check()
-        return [f'User module "{m}" failed to load:\nBROKEN' for m, src in self._modules().items() if "BROKEN" in src]
+        return [
+            {
+                "message": f'User module "{m}" failed to load: BROKEN',
+                "text": f'User module "{m}" failed to load:\nBROKEN',
+                "source_type": "user_module",
+                "source_name": m,
+                "line": next(i + 1 for i, line in enumerate(src.splitlines()) if "BROKEN" in line),
+                "column": 0,
+                "related": [],
+            }
+            for m, src in self._modules().items()
+            if "BROKEN" in src
+        ]
 
     def run_procedure(self, name, params, timeout):
         self._check()
