@@ -174,8 +174,8 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
     ) -> dict:
         """Run a procedure in the PyRI sandbox, as the WebUI's Run does: it can move the robot. Waits for it to finish
         and returns status ("success", "failed" or "timeout"), result_code (the procedure's result, "SUCCESS" unless it
-        set one), printed (what it printed) and, when it failed, error (the traceback). The sandbox runs one procedure
-        at a time."""
+        set one), printed (what it printed), run_number (the sandbox's number for the run, which its output in the PyRI
+        WebUI carries) and, when it failed, error (the traceback). The sandbox runs one procedure at a time."""
         if sandbox is None:
             raise ToolError("pyri-mcp has no connection to the PyRI sandbox")
         err = check_procedure_name(name)
