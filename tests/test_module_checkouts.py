@@ -71,7 +71,9 @@ def test_broken_module_diagnostics(procs, store):
     _write(path, CELL_SRC + "BROKEN = 1\n")
     w = procs.write_user_module("cell")
     assert w["result"] == "written"
-    assert w["diagnostics"] == ['User module "cell" failed to load:\nBROKEN']
+    [d] = w["diagnostics"]
+    assert d["text"] == 'User module "cell" failed to load:\nBROKEN'
+    assert (d["source_type"], d["source_name"], d["line"]) == ("user_module", "cell", len(CELL_SRC.splitlines()) + 1)
     [m] = procs.list_user_modules()
     assert m["diagnostics"] == w["diagnostics"]
     assert m["procedures"] == []

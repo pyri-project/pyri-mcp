@@ -141,7 +141,8 @@ async def test_user_module_tools(server, store):
         with open(r["path"], "w") as f:
             f.write("BROKEN\n")
         w = _result(await client.call_tool("write_user_module", {"name": "cell"}))
-        assert w["diagnostics"] == ['User module "cell" failed to load:\nBROKEN']
+        [d] = w["diagnostics"]
+        assert d["text"] == 'User module "cell" failed to load:\nBROKEN' and d["line"] == 1
         assert _result(await client.call_tool("release_user_module", {"name": "cell"}))["released"]
         r = _result(await client.call_tool("create_user_module", {"name": "tools", "doc": "Tools"}))
         assert r["path"].endswith("tools.py")

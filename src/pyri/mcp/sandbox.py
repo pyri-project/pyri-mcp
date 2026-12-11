@@ -29,7 +29,11 @@ class Sandbox(Protocol):
         """[{name, full_signature, docstring}]: the plugin and user module sandbox functions"""
         ...
 
-    def user_module_diagnostics(self) -> List[str]: ...
+    def user_module_diagnostics(self) -> List[dict]:
+        """[{message (one line), text (the full text, with any traceback), source_type ("user_module", "procedure" or
+        None), source_name, line and column (from 1; 0 if unknown), related (other sources in the traceback:
+        [{source_type, source_name, line}])}]"""
+        ...
 
     def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
         """Run a procedure. Returns {name, status (success, failed or timeout), result_code, printed, error}"""
@@ -118,7 +122,7 @@ class RRSandbox:
     def sandbox_functions(self) -> List[dict]:
         return self._json("getf_sandbox_functions").get("all_functions", [])
 
-    def user_module_diagnostics(self) -> List[str]:
+    def user_module_diagnostics(self) -> List[dict]:
         return self._json("getf_user_module_diagnostics")
 
     def run_procedure(self, name: str, params: Sequence[str], timeout: float) -> dict:
