@@ -100,12 +100,20 @@ class ProgramMaster(Protocol):
         ...
 
 
-def state_to_dict(flags: int, active_program: str, current_step_name: str, extended: Optional[dict] = None) -> dict:
-    """The program master's state, for the tools"""
+def state_to_dict(
+    flags: int,
+    active_program: str,
+    current_step_name: str,
+    extended: Optional[dict] = None,
+    current_step_id: Optional[str] = None,
+) -> dict:
+    """The program master's state, for the tools. current_step_id: the step pointer's UUID as text (None if it has
+    none); MainProgram.state names its step"""
     ret = {
         "flags": [n for n, f in STATE_FLAGS.items() if flags & f],
         "active_program": active_program or "",
         "current_step": current_step_name or None,
+        "current_step_id": current_step_id,
     }
     ret["running"] = "running" in ret["flags"] and "stopped" not in ret["flags"]
     ret["stepping"] = "stepping" in ret["flags"]
@@ -452,7 +460,10 @@ class RRProgramMaster:
                 except (TypeError, IndexError):
                     d = bool(d)
             extended[k] = d
-        return state_to_dict(int(s.program_state_flags), s.active_program, s.current_step_name, extended)
+        step_id = self._uuid_text(s.current_step)
+        if step_id == str(uuid.UUID(int=0)):
+            step_id = None
+        return state_to_dict(int(s.program_state_flags), s.active_program, s.current_step_name, extended, step_id)
 
     def call(self, op: str, *args) -> None:
         c = self._client()
@@ -594,9 +605,13 @@ class MainProgram:
 
     def state(self) -> dict:
         ret = self.program_master.state()
+        step_id = ret.pop("current_step_id", None)
         try:
             program, _ = self.program_master.read_program(MAIN_PROGRAM)
             ret["steps"] = [s["name"] for s in program["steps"]]
+            if step_id is not None and ret["active_program"] == MAIN_PROGRAM:
+                # The program master's current_step_name isn't set: the step pointer's UUID names the step
+                ret["current_step"] = next((s["name"] for s in program["steps"] if s["id"] == step_id), None)
         except VariableNotFound:
             ret["steps"] = None
             ret["message"] = "There is no main program yet: create it with read_program and write_program"

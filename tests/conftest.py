@@ -234,7 +234,11 @@ class FakeProgramMaster:
         flags = 0
         for f in self.flags:
             flags |= STATE_FLAGS[f]
-        return state_to_dict(flags, "main", self.current_step)
+        step_id = None
+        if self.current_step is not None and ("program", "main") in self.store.vars:
+            prog = self.store.vars[("program", "main")][0]
+            step_id = next((s["id"] for s in prog["steps"] if s["name"] == self.current_step), None)
+        return state_to_dict(flags, "main", "", None, step_id)
 
     def call(self, op, *args):
         self._check()
