@@ -328,6 +328,71 @@ def create_server(
         DeviceInfo (manufacturer, model, ...) and its extended info."""
         return await run(system_tools.get_device_info, nickname)
 
+    @tool("read", observes)
+    async def find_devices(
+        services: Annotated[
+            bool,
+            Field(
+                description="Every detected service, not only devices: also the raw services (that don't implement "
+                "Device), added by node and service_name"
+            ),
+        ] = False,
+        show_quiet: Annotated[bool, Field(description="Also the quiet ones (such as PyRI's own services)")] = False,
+        query: Annotated[
+            Optional[str],
+            Field(description="Words that must all appear in the device, service, manufacturer, model or description"),
+        ] = None,
+    ) -> dict:
+        """The devices (or services) Robot Raconteur discovery finds, to add with add_device, as the WebUI's Add
+        Device lists them: device (its identifier, which add_device takes), node and service_name, manufacturer,
+        model, serial_number, user_description, urls, types, tags, and added_as (the nicknames it is already active
+        as). A device on another network may not be discovered: add it by url."""
+        return await run(system_tools.find_devices, services, show_quiet, query)
+
+    @tool("read", observes)
+    async def check_service_url(
+        url: Annotated[str, Field(description="A Robot Raconteur URL, such as rr+tcp://host:port?service=name")],
+    ) -> dict:
+        """Connect to the service at a URL and describe it, without adding it: its info, whether it is a device (it is
+        then added as a device), whether discovery finds it, and warnings. Check a URL before add_device(url=...)."""
+        return await run(system_tools.check_service_url, url)
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+    async def add_device(
+        nickname: Annotated[
+            str, Field(description="The name procedures and the WebUI will use for it, such as robot or camera")
+        ],
+        device: Annotated[
+            Optional[str], Field(description="A detected device's identifier (find_devices' device)")
+        ] = None,
+        node: Annotated[
+            Optional[str], Field(description="With service_name: a detected service's node (find_devices(services))")
+        ] = None,
+        service_name: Annotated[Optional[str], Field(description="With node: the detected service's name")] = None,
+        url: Annotated[
+            Optional[str], Field(description="A service's Robot Raconteur URL (see check_service_url)")
+        ] = None,
+        associated_devices: Annotated[
+            Optional[list[str]], Field(description="Nicknames of devices this one goes with (rarely needed)")
+        ] = None,
+        replace: Annotated[bool, Field(description="Replace the device that has this nickname (not with url)")] = False,
+    ) -> dict:
+        """Add a device to the active devices, as the WebUI's Add Device does: by a detected device's identifier, a
+        detected service's node and service_name, or a URL. It is added to the current configuration. Refused while
+        the main program runs. It takes a few seconds to connect: list_devices shows its status."""
+        return await run(
+            system_tools.add_device, nickname, device, node, service_name, url, associated_devices, replace
+        )
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    async def remove_device(
+        nickname: Annotated[str, Field(description="The device's nickname")],
+        force: Annotated[bool, Field(description="Also remove a quiet device (one of PyRI's own services)")] = False,
+    ) -> dict:
+        """Remove a device from the active devices of the current configuration. The procedures that use it fail
+        until it is added again: ask the user first. Refused while the main program runs."""
+        return await run(system_tools.remove_device, nickname, force)
+
     def _sandbox_functions(query, full):
         functions = None
         if sandbox is not None:

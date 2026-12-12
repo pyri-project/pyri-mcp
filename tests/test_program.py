@@ -299,6 +299,8 @@ ALWAYS = {
     "list_configurations",
     "list_devices",
     "get_device_info",
+    "find_devices",
+    "check_service_url",
     "get_execution_state",
     "get_frame_variables",
     "debug_pause",

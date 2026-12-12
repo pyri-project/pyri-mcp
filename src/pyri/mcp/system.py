@@ -10,6 +10,8 @@ from typing import List, Optional, Protocol, Tuple
 
 from .store import DeviceManagerConnection, StoreError, VariableInfo, call_rr, datetime_utc_to_iso
 
+DEVICE_TYPE = "com.robotraconteur.device.Device"
+
 GLOBALS_DEVICE = "globals"
 
 
@@ -53,6 +55,31 @@ class System(Protocol):
         ...
 
     def device_info(self, nickname: str) -> dict: ...
+
+    def detected(self, services: bool) -> List[dict]:
+        """The detected devices (services: every detected service, devices and raw services): [{device (identifier
+        string, "" for a raw service), node, service_name, manufacturer, model, serial_number, user_description, urls,
+        root_object_type, implements, is_device, tags, added_as (the nicknames it is active as)}]"""
+        ...
+
+    def check_service_url(self, url: str) -> dict:
+        """{info (as a detected entry), is_device, discovered, warnings}"""
+        ...
+
+    def add_device(
+        self,
+        nickname: str,
+        device: Optional[str],
+        node: Optional[str],
+        service_name: Optional[str],
+        url: Optional[str],
+        associated_devices: List[str],
+        replace: bool,
+    ) -> None:
+        """One of device (identifier string), node and service_name, or url"""
+        ...
+
+    def remove_device(self, nickname: str) -> None: ...
 
 
 def plain(v):
@@ -233,6 +260,78 @@ class RRSystem:
                 }
             )
         return ret
+
+    def _dm(self):
+        return self.connection.device_manager()
+
+    @staticmethod
+    def _detected_entry(d, ident, active) -> dict:
+        from pyri.util.device_tags import is_quiet_device_tags
+
+        implements = list(d.root_object_implements or [])
+        device = ident.IdentifierToString(d.device) if d.device is not None and d.device.name else ""
+        tags = list(getattr(d, "tags", None) or [])
+        return {
+            "device": device,
+            "node": ident.IdentifierToString(d.node) if d.node is not None else "",
+            "service_name": d.service_name,
+            "manufacturer": ident.IdentifierToString(d.manufacturer) if d.manufacturer is not None else "",
+            "model": ident.IdentifierToString(d.model) if d.model is not None else "",
+            "serial_number": d.serial_number,
+            "user_description": d.user_description,
+            "urls": list(d.urls or []),
+            "root_object_type": d.root_object_type,
+            "implements": implements,
+            "is_device": bool(device) and DEVICE_TYPE in implements + [d.root_object_type],
+            "tags": tags,
+            "quiet": is_quiet_device_tags(tags),
+            "added_as": active.get(device, []) if device else active.get((d.service_name, "raw"), []),
+        }
+
+    def _ident(self, c):
+        from RobotRaconteurCompanion.Util.IdentifierUtil import IdentifierUtil
+
+        return IdentifierUtil(client_obj=c)
+
+    def detected(self, services):
+        c = self._dm()
+        ident = self._ident(c)
+        active = {}
+        for a in call_rr(c.getf_active_devices) or []:
+            key = ident.IdentifierToString(a.device) if a.device is not None and a.device.name else None
+            active.setdefault(key or (a.service_name, "raw"), []).append(a.nickname)
+        found = call_rr(c.getf_detected_services if services else c.getf_detected_devices) or []
+        return [self._detected_entry(d, ident, active) for d in found]
+
+    def check_service_url(self, url):
+        c = self._dm()
+        ident = self._ident(c)
+        r = call_rr(lambda: c.check_service_url(url))
+        info = self._detected_entry(r.info, ident, {})
+        info.pop("added_as", None)
+        return {
+            "info": info,
+            "is_device": bool(r.is_device),
+            "discovered": bool(r.discovered),
+            "warnings": list(r.warnings or []),
+        }
+
+    def add_device(self, nickname, device, node, service_name, url, associated_devices, replace):
+        c = self._dm()
+        ident = self._ident(c)
+        assoc = list(associated_devices)
+        if device:
+            fn = c.replace_device if replace else c.add_device
+            call_rr(lambda: fn(ident.StringToIdentifier(device), nickname, assoc))
+        elif node:
+            fn = c.replace_service if replace else c.add_service
+            call_rr(lambda: fn(ident.StringToIdentifier(node), service_name, nickname, assoc))
+        else:
+            call_rr(lambda: c.add_service_url(url, nickname, assoc))
+
+    def remove_device(self, nickname):
+        c = self._dm()
+        call_rr(lambda: c.remove_device(nickname))
 
     def device_info(self, nickname):
         ds = self._ds()
@@ -420,18 +519,7 @@ class SystemTools:
 
     def set_current_configuration(self, name: str) -> dict:
         system = self._need()
-        warning = None
-        if self.program_state is not None:
-            try:
-                state = self.program_state()
-            except StoreError as e:
-                warning = f"The program master wasn't reached, so pyri-mcp couldn't check that no program runs: {e}"
-            else:
-                if state["running"] or state["stepping"]:
-                    raise StoreError(
-                        "The main program is running: stop it first (stop_program). Switching the configuration "
-                        "switches the active devices"
-                    )
+        warning = self._check_program_stopped("Switching the configuration switches the active devices")
         system.set_current_configuration(name)
         ret = {"current_configuration": name}
         if warning:
@@ -457,3 +545,103 @@ class SystemTools:
 
     def get_device_info(self, nickname: str) -> dict:
         return self._need().device_info(nickname)
+
+    def find_devices(self, services: bool = False, show_quiet: bool = False, query: Optional[str] = None) -> dict:
+        words = [w.lower() for w in (query or "").split()]
+        found = []
+        hidden = 0
+        for d in self._need().detected(services):
+            if d["quiet"] and not show_quiet:
+                hidden += 1
+                continue
+            if words:
+                text = " ".join(
+                    str(d.get(k) or "")
+                    for k in ("device", "service_name", "manufacturer", "model", "user_description", "root_object_type")
+                ).lower()
+                if not all(w in text for w in words):
+                    continue
+            if not d["quiet"]:
+                d.pop("quiet")
+            found.append(d)
+        ret = {"found": found}
+        if hidden:
+            ret["quiet_hidden"] = hidden
+        return ret
+
+    def check_service_url(self, url: str) -> dict:
+        return self._need().check_service_url(url)
+
+    def _check_program_stopped(self, what: str) -> Optional[str]:
+        """A warning if the program master can't be reached; raises if the main program runs"""
+        if self.program_state is None:
+            return None
+        try:
+            state = self.program_state()
+        except StoreError as e:
+            return f"The program master wasn't reached, so pyri-mcp couldn't check that no program runs: {e}"
+        if state["running"] or state["stepping"]:
+            raise StoreError(f"The main program is running: stop it first (stop_program). {what}")
+        return None
+
+    def add_device(
+        self,
+        nickname: str,
+        device: Optional[str] = None,
+        node: Optional[str] = None,
+        service_name: Optional[str] = None,
+        url: Optional[str] = None,
+        associated_devices: Optional[List[str]] = None,
+        replace: bool = False,
+    ) -> dict:
+        system = self._need()
+        nickname = (nickname or "").strip()
+        if not nickname:
+            raise StoreError("nickname is empty: give the name procedures will use for the device")
+        sources = [x for x in (device, node or service_name, url) if x]
+        if len(sources) != 1:
+            raise StoreError(
+                "Give exactly one of: device (a detected device's identifier), node and service_name (a detected "
+                "service), or url"
+            )
+        if (node is None) != (service_name is None):
+            raise StoreError("A detected service needs both node and service_name")
+        if url and replace:
+            raise StoreError("replace isn't available with url: remove_device first")
+        active = {d["nickname"]: d for d in system.devices()}
+        if nickname in active and not replace:
+            raise StoreError(
+                f"There is already a device named {nickname} ({active[nickname]['device'] or 'a raw service'}): "
+                "choose another nickname, or replace it with replace"
+            )
+        if replace and nickname not in active:
+            raise StoreError(f"There is no device named {nickname} to replace")
+        warning = self._check_program_stopped("Adding or replacing a device changes what its procedures use")
+        system.add_device(nickname, device, node, service_name, url, list(associated_devices or []), replace)
+        ret = {
+            "nickname": nickname,
+            "added": True,
+            "note": "It connects in a few seconds: list_devices shows its status",
+        }
+        if warning:
+            ret["warning"] = warning
+        return ret
+
+    def remove_device(self, nickname: str, force: bool = False) -> dict:
+        from pyri.util.device_tags import is_quiet_variable_tags
+
+        system = self._need()
+        active = {d["nickname"]: d for d in system.devices()}
+        if nickname not in active:
+            raise StoreError(f"There is no device named {nickname}")
+        if is_quiet_variable_tags(active[nickname]["tags"]) and not force:
+            raise StoreError(
+                f"{nickname} is quiet: one of PyRI's own services, which PyRI needs. Remove it only if you're sure, "
+                "with force"
+            )
+        warning = self._check_program_stopped("Removing a device breaks the procedures that use it")
+        system.remove_device(nickname)
+        ret = {"nickname": nickname, "removed": True}
+        if warning:
+            ret["warning"] = warning
+        return ret

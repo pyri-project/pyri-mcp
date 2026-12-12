@@ -65,6 +65,10 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `list_tags(category?)`, `update_tags(name, add?, remove?, device?)`, `define_tag(category, name, doc, param_type?)` | Tag categories and definitions; change a variable's tags; define a tag in an existing category. |
 | `list_configurations()`, `set_current_configuration(name)` | The configurations (such as real and sim); switch the current one, which switches the active devices. Refused while the main program runs. |
 | `list_devices(show_quiet?)`, `get_device_info(nickname)` | The active devices with their status, and a device's info. |
+| `find_devices(services?, show_quiet?, query?)` | The devices discovery finds, as the WebUI's Add Device lists them (with `services`, the raw services too), and the nicknames each is already active as. |
+| `check_service_url(url)` | Connect to the service at a URL and describe it, without adding it. |
+| `add_device(nickname, device? \| node + service_name? \| url?, associated_devices?, replace?)` | Add a device to the current configuration: a detected device, a detected service, or a URL. Refused while the main program runs. |
+| `remove_device(nickname, force?)` | Remove a device from the current configuration. Refused while the main program runs, and for PyRI's own (quiet) services unless `force`. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
 | `read_procedure(name, kind?)` | Check out a procedure: a PyRI one to `<checkout-dir>/<name>.py`, a Blockly one to `<checkout-dir>/<name>.blockly.yaml` (see [Blockly procedures](#blockly-procedures)). A name that doesn't exist yet gives a new procedure of `kind` (`pyri` by default, or `blockly`). |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. A Blockly procedure is checked with Blockly first: problems refuse the write, warnings are returned. |

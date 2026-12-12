@@ -379,7 +379,40 @@ class FakeSystem:
             {"nickname": "variable_storage", "device": "pyri_variable_storage", "status": "ready",
              "display_flags": [], "tags": ["display:quiet"]},
             {"nickname": "raw", "device": "", "status": "connected", "display_flags": [], "tags": []},
+        ] + [
+            {"nickname": n, "device": d, "status": "connected", "display_flags": [], "tags": []}
+            for n, d in getattr(self, "added", {}).items()
         ]  # fmt: skip
+
+    def detected(self, services):
+        def entry(device, service, model, tags=(), added_as=()):
+            return {"device": device, "node": "node1", "service_name": service, "manufacturer": "acme",
+                    "model": model, "serial_number": "", "user_description": "", "urls": [f"rr+tcp://h:1?service={service}"],
+                    "root_object_type": "x.Robot", "implements": ["com.robotraconteur.device.Device"],
+                    "is_device": bool(device), "tags": list(tags), "quiet": "pyri.quiet" in tags,
+                    "added_as": list(added_as)}  # fmt: skip
+
+        ret = [
+            entry("sim_robot|aa", "robot", "sim arm", added_as=["robot"]),
+            entry("sim_camera|bb", "camera", "sim cam"),
+            entry("pyri_sandbox|cc", "sandbox", "sandbox", tags=["pyri.quiet"]),
+        ]
+        if services:
+            ret.append(entry("", "raw_counter", ""))
+        return ret
+
+    def check_service_url(self, url):
+        if "bad" in url:
+            raise StoreError("Could not connect to " + url)
+        return {"info": {"service_name": "s"}, "is_device": False, "discovered": False, "warnings": []}
+
+    def add_device(self, nickname, device, node, service_name, url, associated_devices, replace):
+        self.added = getattr(self, "added", {})
+        self.add_calls = getattr(self, "add_calls", []) + [(nickname, device, node, service_name, url, replace)]
+        self.added[nickname] = device or service_name or ""
+
+    def remove_device(self, nickname):
+        self.removed = getattr(self, "removed", []) + [nickname]
 
     def device_info(self, nickname):
         return {"nickname": nickname, "device_info": {"device": {"name": nickname}}}

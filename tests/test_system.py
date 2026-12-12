@@ -118,6 +118,57 @@ def test_devices(tools):
     assert tools.get_device_info("robot")["nickname"] == "robot"
 
 
+def test_find_devices(tools):
+    r = tools.find_devices()
+    assert [d["device"] for d in r["found"]] == ["sim_robot|aa", "sim_camera|bb"]
+    assert r["quiet_hidden"] == 1 and "quiet" not in r["found"][0]
+    assert r["found"][0]["added_as"] == ["robot"]
+    assert [d["device"] for d in tools.find_devices(show_quiet=True)["found"]][-1] == "pyri_sandbox|cc"
+    assert [d["service_name"] for d in tools.find_devices(services=True)["found"]][-1] == "raw_counter"
+    assert [d["service_name"] for d in tools.find_devices(query="acme CAM")["found"]] == ["camera"]
+    assert tools.check_service_url("rr+tcp://h:1?service=s")["is_device"] is False
+    with pytest.raises(StoreError, match="Could not connect"):
+        tools.check_service_url("rr+tcp://bad")
+
+
+def test_add_and_remove_device(tools, system, program_master):
+    r = tools.add_device("camera", device="sim_camera|bb")
+    assert r["nickname"] == "camera" and r["added"] and "list_devices" in r["note"]
+    tools.add_device("counter", node="node1", service_name="raw_counter")
+    tools.add_device("other", url="rr+tcp://h:2?service=o")
+    assert [c[0] for c in system.add_calls] == ["camera", "counter", "other"]
+    assert system.add_calls[1] == ("counter", None, "node1", "raw_counter", None, False)
+
+    for kwargs, msg in (
+        ({"nickname": " "}, "nickname is empty"),
+        ({"nickname": "x"}, "exactly one of"),
+        ({"nickname": "x", "device": "a", "url": "u"}, "exactly one of"),
+        ({"nickname": "x", "node": "n"}, "needs both node and service_name"),
+        ({"nickname": "x", "url": "u", "replace": True}, "replace isn't available with url"),
+        ({"nickname": "robot", "device": "sim_robot|aa"}, "already a device named robot"),
+        ({"nickname": "nothing", "device": "a", "replace": True}, "no device named nothing to replace"),
+    ):
+        with pytest.raises(StoreError, match=msg):
+            tools.add_device(**kwargs)
+    tools.add_device("robot", device="sim_robot|aa", replace=True)
+    assert system.add_calls[-1][-1] is True
+
+    program_master.flags = ["ready", "running"]
+    with pytest.raises(StoreError, match="main program is running"):
+        tools.add_device("cam2", device="sim_camera|bb")
+    with pytest.raises(StoreError, match="main program is running"):
+        tools.remove_device("camera")
+    program_master.flags = ["ready", "stopped"]
+
+    assert tools.remove_device("camera") == {"nickname": "camera", "removed": True}
+    with pytest.raises(StoreError, match="no device named nope"):
+        tools.remove_device("nope")
+    with pytest.raises(StoreError, match="quiet: one of PyRI's own services"):
+        tools.remove_device("variable_storage")
+    tools.remove_device("variable_storage", force=True)
+    assert system.removed == ["camera", "variable_storage"]
+
+
 def test_copy_and_delete_procedure(store, tmp_path):
     procs = Procedures(store, tmp_path / "checkout")
     r = procs.copy_procedure("hello", "hello2")

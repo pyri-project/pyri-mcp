@@ -65,6 +65,11 @@ list_devices lists the active devices by nickname (the name procedures use, such
 status (ready, error, connected, disconnected). Quiet devices (PyRI's own services) are hidden while ready.
 get_device_info gives a device's identifiers, types and info.
 
+To add a device: find_devices lists what discovery finds (find_devices(services=True) also lists raw services, which
+aren't devices); add_device(nickname, device=...) adds one to the current configuration, or by node and service_name,
+or by url (check_service_url first). remove_device removes one: the procedures that use it then fail, so ask the user
+first. Neither works while the main program runs.
+
 ## Units
 
 Angles are in radians and lengths in meters, in procedures, globals and sandbox functions, unless a function's doc
