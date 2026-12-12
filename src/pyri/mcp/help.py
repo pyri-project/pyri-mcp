@@ -24,6 +24,10 @@ those services: what it changes, the PyRI WebUI and the other users see at once,
   write_procedure saves it. The write is refused if someone changed it in PyRI since the checkout: merge, or force.
   Release the checkout when done.
 - run_procedure runs one and returns what it printed, its result and the traceback of a failure.
+- Debugging (Python 3.12+ sandboxes): debug_procedure runs one paused at its start; debug_step (over, into, out) and
+  debug_continue move on and return where it paused, with the call stack; get_frame_variables shows the variables;
+  set_breakpoints takes lines, or Blockly blocks by tree path (body[1]). Breakpoints pause every run, including the
+  main program's: clear_breakpoints when done. Pausing doesn't hold a motion that is running.
 - Resources: pyri://procedures/<name>.py, pyri://procedures/<name>.blockly.yaml and pyri://globals/<name>.json, to read
   and to subscribe to (they notify when they change in PyRI).
 

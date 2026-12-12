@@ -88,6 +88,11 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `clear_program_errors()`, `set_step_pointer(step)`, `clear_step_pointer()` | Clear the error state; move the step pointer. |
 | `get_output(since_run?, max_entries?)` | What the sandbox printed since the previous call: procedures' output, errors with tracebacks, status lines, with their run numbers. |
 | `stop_all()` | Stop every running procedure, whoever started it, and with it the main program. |
+| `get_execution_state()` | Where the sandbox is: idle, running, paused or ended, the procedure and run, and its call stack (lines, or Blockly blocks by tree path). |
+| `debug_procedure(name, params?, wait?)` | Run a procedure paused before its first line or block (Python 3.12+ sandboxes). |
+| `debug_step(kind?, wait?)`, `debug_continue(wait?)`, `debug_pause(wait?)` | Step (over, into, out), continue or pause; each returns where it paused next, or that it ended (with its result). |
+| `set_breakpoints(name, lines?, blocks?, source_type?)`, `set_exception_breakpoints(filters)`, `clear_breakpoints()` | Breakpoints at lines of a procedure or user module, or at Blockly blocks by tree path (`body[1]`); pause on uncaught or raised errors. They pause every run, the WebUI's and the main program's too. |
+| `get_frame_variables(frame?, path?)` | The variables of a frame of the paused procedure, and the items or attributes of an expandable one. |
 
 The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
 tags, bundles, configurations, devices, units and the safety rules.

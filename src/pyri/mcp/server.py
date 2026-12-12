@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import sandbox_functions
+from .debug import DEFAULT_WAIT, DebugTools
 from .procedures import ProcedureError, Procedures
 from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 from .help import HELP, prompt_text
@@ -54,6 +55,10 @@ YAML file (steps are named; a jump names its target step); edit it, then write_p
 it runs and at which step; run_program, step_program, pause_program and stop_program control it. run_program returns
 at once: follow the run with get_program_state and get_output (what its procedures print).
 
+To find out why a procedure misbehaves, debug it: debug_procedure runs it paused at its start; debug_step and
+debug_continue move on (they return where it paused, with its call stack); get_frame_variables shows its variables;
+set_breakpoints pauses at lines or Blockly blocks (by tree path). Breakpoints pause every run: clear them when done.
+
 If something goes wrong, call stop_all: it stops every running procedure, and with it the main program."""
 
 Filter = Annotated[
@@ -95,12 +100,14 @@ def create_server(
     read_only: bool = False,
     allow_run: bool = False,
     changes=None,
+    debugger=None,
 ) -> MCPServer:
     """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
     the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
     for the main program. system: a pyri.mcp.system.System, for global values, bundles, tags, configurations and
     devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
-    the resources changed (without it, the resources can be read, not subscribed to).
+    the resources changed (without it, the resources can be read, not subscribed to). debugger: a
+    pyri.mcp.debug.Debugger, for the debugging tools.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -114,6 +121,7 @@ def create_server(
             procedures.known_procedure_names,
         )
     system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
+    debug_tools = DebugTools(store, debugger)
     lock = asyncio.Lock()
 
     def tool(kind, annotations):
@@ -639,6 +647,125 @@ def create_server(
     async def clear_step_pointer() -> dict:
         """Clear the main program's step pointer: it starts again from its first step. Not while it runs."""
         return await run(need_program().control, "clear_step_pointer")
+
+    # --- Debugging
+
+    Wait = Annotated[
+        float,
+        Field(
+            description=f"Seconds to wait for the procedure to pause or end (default {DEFAULT_WAIT:g}). If it is still "
+            "running then, the state says so: follow it with get_execution_state",
+            ge=0,
+            le=MAX_RUN_TIMEOUT,
+        ),
+    ]
+
+    @tool("read", observes)
+    async def get_execution_state() -> dict:
+        """Where the sandbox is: run_state (idle, running, paused, completed, error, stopped), the procedure and its
+        run_number, and its call stack (frames, outermost first: each frame's procedure or user module and its line,
+        or for a Blockly procedure the block running, by its place in the tree, such as body[1].DO[0].text_print).
+        While paused: pause_reason (entry, step, breakpoint, pause or exception). After a debug_procedure run ends,
+        result has its result and printed text"""
+        return await unlocked(debug_tools.get_execution_state)
+
+    @tool("run", moves)
+    async def debug_procedure(
+        name: Annotated[str, Field(description="A stored procedure's name, or module.function")],
+        params: Annotated[
+            Optional[list[Union[str, int, float, bool]]], Field(description="The arguments, as for run_procedure")
+        ] = None,
+        wait: Wait = DEFAULT_WAIT,
+    ) -> dict:
+        """Run a procedure under the debugger, paused before its first line or block. It runs as run_procedure's do,
+        and can move the robot when continued or stepped. Returns the execution state. Then debug_step,
+        debug_continue, get_frame_variables; stop it with stop_all. Python 3.12+ sandboxes only"""
+        if (err := check_procedure_name(name)) is not None:
+            raise ToolError(err)
+        sb = need_sandbox()
+        try:
+            await asyncio.to_thread(sb.start_output)
+        except StoreError:
+            pass
+        return await unlocked(debug_tools.debug_procedure, name, params_to_strings(params or []), wait)
+
+    @tool("run", moves)
+    async def debug_continue(wait: Wait = DEFAULT_WAIT) -> dict:
+        """Continue the paused procedure until it ends or pauses again (a breakpoint). Returns the execution state"""
+        return await unlocked(debug_tools.debug_continue, wait)
+
+    @tool("run", moves)
+    async def debug_step(
+        kind: Annotated[
+            Literal["over", "into", "out"],
+            Field(
+                description="over: the next line or block in this frame (or its caller); into: also into the "
+                "procedures and user module functions it calls; out: to the caller"
+            ),
+        ] = "over",
+        wait: Wait = DEFAULT_WAIT,
+    ) -> dict:
+        """Step the paused procedure. Returns the execution state, where it paused again"""
+        return await unlocked(debug_tools.debug_step, kind, wait)
+
+    @tool("stop", stops)
+    async def debug_pause(wait: Wait = DEFAULT_WAIT) -> dict:
+        """Pause the running procedure at its next line or block. A motion that is running completes first: pausing
+        doesn't hold the robot (stop_all stops it)"""
+        return await unlocked(debug_tools.debug_pause, wait)
+
+    @tool("run", ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+    async def set_breakpoints(
+        name: Annotated[str, Field(description="The procedure, or the user module with source_type user_module")],
+        lines: Annotated[
+            Optional[list[int]], Field(description="Lines of a PyRI procedure or user module, from 1")
+        ] = None,
+        blocks: Annotated[
+            Optional[list[str]],
+            Field(
+                description="Blocks of a Blockly procedure, by their place in its tree, such as body[1] or "
+                "body[1].controls_repeat_ext.DO[0]"
+            ),
+        ] = None,
+        source_type: Annotated[Literal["procedure", "user_module"], Field(description="What name is")] = "procedure",
+    ) -> dict:
+        """Set this server's breakpoints in one procedure or user module, replacing its earlier ones there (none:
+        clear them). They pause every run that reaches them, including run_procedure's and the main program's: clear
+        them when done (clear_breakpoints)"""
+        return await unlocked(debug_tools.set_breakpoints, name, lines, blocks, source_type)
+
+    @tool("run", ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+    async def set_exception_breakpoints(
+        filters: Annotated[
+            list[Literal["uncaught", "raised"]],
+            Field(description="uncaught: pause before a run ends with an error; raised: where any error is raised"),
+        ],
+    ) -> dict:
+        """Pause on errors ([] to stop pausing on them)"""
+        return await unlocked(debug_tools.set_exception_breakpoints, filters)
+
+    @tool("stop", stops)
+    async def clear_breakpoints() -> dict:
+        """Clear all of this server's breakpoints and exception breakpoints"""
+        return await unlocked(debug_tools.clear_breakpoints)
+
+    @tool("read", observes)
+    async def get_frame_variables(
+        frame: Annotated[
+            Optional[int],
+            Field(description="The frame (from get_execution_state's frames: 0 is the outermost, -1 the innermost)"),
+        ] = None,
+        path: Annotated[
+            str,
+            Field(
+                description='"locals" (default), "globals" (a user module\'s), "" for the scopes, or an expandable '
+                "variable's path for its items or attributes"
+            ),
+        ] = "locals",
+    ) -> dict:
+        """The variables of a frame of the paused procedure (the innermost by default): name, type, value (repr,
+        truncated), and for the expandable ones a path to expand"""
+        return await unlocked(debug_tools.get_frame_variables, frame, path)
 
     # --- Help
 

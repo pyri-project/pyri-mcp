@@ -63,6 +63,7 @@ def main(argv=None):
     import anyio
     from mcp.server.stdio import stdio_server
 
+    from .debug import RRDebugger
     from .program import RRProgramMaster
     from .resources import RRChangeSource
     from .sandbox import RRSandbox
@@ -83,6 +84,7 @@ def main(argv=None):
         read_only=args.read_only,
         allow_run=args.allow_run,
         changes=RRChangeSource(connection),
+        debugger=RRDebugger(connection),
     )
 
     async def serve():

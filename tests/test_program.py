@@ -299,8 +299,21 @@ ALWAYS = {
     "list_configurations",
     "list_devices",
     "get_device_info",
+    "get_execution_state",
+    "get_frame_variables",
+    "debug_pause",
+    "clear_breakpoints",
 }
-RUN = {"run_procedure", "run_program", "step_program"}
+RUN = {
+    "run_procedure",
+    "run_program",
+    "step_program",
+    "debug_procedure",
+    "debug_continue",
+    "debug_step",
+    "set_breakpoints",
+    "set_exception_breakpoints",
+}
 
 
 async def test_read_only(store, sandbox, program_master, tmp_path):
@@ -317,7 +330,7 @@ async def test_all_tools(server):
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert ALWAYS | RUN < set(tools)
         assert "write_program" in tools and "set_step_pointer" in tools
-        for name in RUN | {"write_program"}:
+        for name in RUN - {"set_breakpoints", "set_exception_breakpoints"} | {"write_program"}:
             assert tools[name].annotations.destructive_hint is True
         for name in ("stop_all", "stop_program", "pause_program"):
             assert tools[name].annotations.destructive_hint is False
