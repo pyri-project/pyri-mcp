@@ -60,6 +60,19 @@ async def test_tools_and_annotations(server):
             "clear_program_errors",
             "set_step_pointer",
             "clear_step_pointer",
+            "get_global",
+            "set_global",
+            "list_bundles",
+            "get_bundle",
+            "list_tags",
+            "update_tags",
+            "define_tag",
+            "list_configurations",
+            "set_current_configuration",
+            "list_devices",
+            "get_device_info",
+            "delete_procedure",
+            "copy_procedure",
         }
         for name in ("list_procedures", "list_globals", "list_sandbox_functions", "list_user_modules"):
             assert tools[name].annotations.read_only_hint is True

@@ -290,6 +290,13 @@ ALWAYS = {
     "stop_all",
     "stop_program",
     "pause_program",
+    "get_global",
+    "list_bundles",
+    "get_bundle",
+    "list_tags",
+    "list_configurations",
+    "list_devices",
+    "get_device_info",
 }
 RUN = {"run_procedure", "run_program", "step_program"}
 

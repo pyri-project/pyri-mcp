@@ -16,15 +16,6 @@ def test_list_procedures(procs):
     assert all("checkout" not in p for p in ps)
 
 
-def test_list_globals_and_filter(procs, store):
-    assert [g["name"] for g in procs.list_globals()] == ["count", "pose1"]
-    gs = procs.list_globals({"tags": "kind:joint_pose"})
-    assert [g["name"] for g in gs] == ["pose1"]
-    assert gs[0]["datatype"] == "double[]"
-    assert "value" not in gs[0]
-    assert store.calls[-1] == ("query", {"$and": [{"device": "globals"}, {"tags": "kind:joint_pose"}]})
-
-
 def test_and_filter():
     assert and_filter({"a": 1}, None) == {"a": 1}
     assert and_filter({"a": 1}, {}) == {"a": 1}
@@ -190,7 +181,6 @@ def test_uids_listed(procs, store):
     uid = store.vars[("procedure", "hello")][1].uid
     assert {p["name"]: p["uid"] for p in procs.list_procedures()}["hello"] == uid
     assert procs.read_procedure("hello")["uid"] == uid
-    assert all(len(g["uid"]) == 16 for g in procs.list_globals())
 
 
 def test_renamed_elsewhere(procs, store):

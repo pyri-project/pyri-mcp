@@ -65,6 +65,7 @@ def main(argv=None):
 
     from .program import RRProgramMaster
     from .sandbox import RRSandbox
+    from .system import RRSystem
     from .server import create_server
     from .store import DeviceManagerConnection, RRVariableStore
 
@@ -77,6 +78,7 @@ def main(argv=None):
         os.path.abspath(args.checkout_dir),
         RRSandbox(connection),
         RRProgramMaster(connection),
+        RRSystem(connection),
         read_only=args.read_only,
         allow_run=args.allow_run,
     )

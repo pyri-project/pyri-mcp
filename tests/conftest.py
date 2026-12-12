@@ -251,6 +251,106 @@ class FakeProgramMaster:
             self.current_step = args[0]
 
 
+class FakeSystem:
+    """Values, tags and configurations from the fake store; two devices"""
+
+    def __init__(self, store):
+        self.store = store
+        self.categories = [
+            {"category": "kind", "doc": "", "cardinality": "one", "open_names": False, "bundle_attribute": False,
+             "param_type": "none", "source": "pyri"},
+            {"category": "bundle", "doc": "", "cardinality": "many", "open_names": True, "bundle_attribute": False,
+             "param_type": "numbers", "source": "pyri"},
+            {"category": "image_sequence", "doc": "", "cardinality": "many", "open_names": True,
+             "bundle_attribute": True, "param_type": "none", "source": "pyri"},
+            {"category": "display", "doc": "", "cardinality": "many", "open_names": False, "bundle_attribute": False,
+             "param_type": "string", "source": "pyri"},
+        ]  # fmt: skip
+        self.definitions = {"kind": [{"category": "kind", "name": "joint_pose", "doc": "", "param_type": "none"}]}
+        self.current = "sim"
+        self.config_values = {}
+
+    def get_value(self, device, name, configuration):
+        value, info = self.store.get_variable(device, name)
+        if configuration:
+            if (name, configuration) not in self.config_values:
+                raise StoreError(
+                    f"tech.pyri.variable_storage.VariableConfigurationValueNotFound: no value for {configuration}"
+                )
+            return self.config_values[(name, configuration)], info
+        return value, info
+
+    def set_simple_value(self, device, name, value, configuration):
+        _, info = self.store.get_variable(device, name)
+        if info.datatype not in ("double", "double[]", "string"):
+            raise StoreError(f"{name} is a {info.datatype}: only strings, bools, numbers and their arrays")
+        if configuration:
+            self.config_values[(name, configuration)] = value
+        else:
+            self.store.put(device, name, value, info.tags, info.datatype, info.doc)
+
+    def variable_configurations(self, device, name):
+        return sorted(c for n, c in self.config_values if n == name)
+
+    def tag_values(self, filter, category):
+        counts = {}
+        for (device, _), (_, info) in self.store.vars.items():
+            if device != filter.get("device"):
+                continue
+            for t in info.tags:
+                c, _, rest = t.partition(":")
+                if c == category:
+                    n = rest.split("=")[0]
+                    counts[n] = counts.get(n, 0) + 1
+        return counts
+
+    def bundle_members(self, device, bundle):
+        ret = []
+        for (d, name), (_, info) in self.store.vars.items():
+            for t in info.tags:
+                if d == device and (t == f"bundle:{bundle}" or t.startswith(f"bundle:{bundle}=")):
+                    ret.append({"name": name, "key": t.partition("=")[2]})
+        return sorted(ret, key=lambda m: m["key"])
+
+    def tag_categories(self):
+        return self.categories
+
+    def tag_definitions(self, category):
+        return self.definitions.get(category, [])
+
+    def update_tags(self, device, name, remove, add):
+        value, info = self.store.get_variable(device, name)
+        for t in add:
+            c, _, n = t.partition(":")
+            defined = [d["name"] for d in self.definitions.get(c, [])]
+            if c == "kind" and n not in defined:
+                raise StoreError(f"tech.pyri.variable_storage.VariableTagNotDefined: {t} is not defined")
+        tags = [t for t in info.tags if t not in remove] + [t for t in add if t not in info.tags]
+        self.store.put(device, name, value, tags, info.datatype, info.doc)
+
+    def add_tag_definition(self, category, name, doc, param_type):
+        self.definitions.setdefault(category, []).append(
+            {"category": category, "name": name, "doc": doc, "param_type": param_type}
+        )
+
+    def configurations(self):
+        return [{"name": n, "doc": "", "is_current": n == self.current} for n in ("real", "sim")]
+
+    def set_current_configuration(self, name):
+        self.current = name
+
+    def devices(self):
+        return [
+            {"nickname": "robot", "device": "sim_robot", "status": "ready", "display_flags": ["enabled"], "tags": []},
+            {"nickname": "variable_storage", "device": "pyri_variable_storage", "status": "ready",
+             "display_flags": [], "tags": ["display:quiet"]},
+            {"nickname": "raw", "device": "", "status": "connected", "display_flags": [], "tags": []},
+        ]  # fmt: skip
+
+    def device_info(self, nickname):
+        return {"nickname": nickname, "device_info": {"device": {"name": nickname}}}
+
+
 def pytest_collection_modifyitems(items):
     """Run the async tests with anyio (installed with mcp), whether or not pytest-asyncio is installed"""
     for item in items:
@@ -287,3 +387,8 @@ def sandbox(store):
 @pytest.fixture
 def program_master(store):
     return FakeProgramMaster(store)
+
+
+@pytest.fixture
+def system(store):
+    return FakeSystem(store)

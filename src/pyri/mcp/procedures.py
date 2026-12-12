@@ -638,11 +638,45 @@ class Procedures:
     def release_procedure(self, name: str, discard: bool = False) -> dict:
         return self.procedures.release(name, discard)
 
-    # --- Globals
+    def delete_procedure(self, name: str, discard: bool = False) -> dict:
+        check_name(name)
+        c = self.procedures
+        index = c.index.load(c.section)
+        if c.has_unsaved_changes(name, index.get(name)) and not discard:
+            raise ProcedureError(
+                f"{c.path(name)} has changes that were not written to PyRI. Call delete_procedure with discard=true "
+                "to delete the procedure and drop them"
+            )
+        _, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+        if procedure_kind(info.tags) == "unknown":
+            raise ProcedureError(f"{name} is not a procedure (tags {info.tags})")
+        self.store.delete_variable(PROCEDURE_DEVICE, name)
+        if name in index or c.read_file(name) is not None:
+            c._forget(name, index)
+        return {"name": name, "deleted": True}
 
-    def list_globals(self, filter: Optional[dict] = None) -> List[dict]:
-        infos = self.store.query_variables_info(and_filter({"device": "globals"}, filter))
-        return [i.to_dict() for i in sorted(infos, key=lambda i: i.name)]
+    def copy_procedure(self, name: str, new_name: str) -> dict:
+        from pyri.util.procedures import rename_procedure_function
+
+        check_name(name)
+        check_name(new_name)
+        value, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+        if procedure_kind(info.tags) == "unknown" or not isinstance(value, str):
+            raise ProcedureError(f"{name} is not a procedure (tags {info.tags})")
+        try:
+            self.store.get_variable(PROCEDURE_DEVICE, new_name)
+        except VariableNotFound:
+            pass
+        else:
+            raise ProcedureError(f"Procedure {new_name} already exists")
+        index = self.procedures.index.load(self.procedures.section)
+        if new_name in index or self.procedures.read_file(new_name) is not None:
+            raise ProcedureError(
+                f"{self.procedures.path(new_name)} is checked out. Release it first (release_procedure)"
+            )
+        src = rename_procedure_function(value, list(info.tags), name, new_name)
+        self.store.add_string_variable(PROCEDURE_DEVICE, new_name, src, list(info.tags), info.doc)
+        return {"name": new_name, "copied_from": name, "kind": procedure_kind(info.tags)}
 
     # --- User modules
 

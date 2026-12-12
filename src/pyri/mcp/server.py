@@ -12,7 +12,8 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .procedures import ProcedureError, Procedures
-from .program import MainProgram, ProgramCheckouts
+from .program import MAIN_PROGRAM, MainProgram, ProgramCheckouts
+from .system import SystemTools
 from .sandbox import check_procedure_name, params_to_strings
 from .store import StoreError, VariableStore
 
@@ -84,12 +85,14 @@ def create_server(
     checkout_dir,
     sandbox=None,
     program_master=None,
+    system=None,
     read_only: bool = False,
     allow_run: bool = False,
 ) -> MCPServer:
     """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
     the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
-    for the main program. Without them, those tools fail.
+    for the main program. system: a pyri.mcp.system.System, for global values, bundles, tags, configurations and
+    devices. Without them, those tools fail.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -102,6 +105,7 @@ def create_server(
             program_master,
             procedures.known_procedure_names,
         )
+    system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
     lock = asyncio.Lock()
 
     def tool(kind, annotations):
@@ -155,11 +159,152 @@ def create_server(
         return await run(procedures.list_procedures, filter)
 
     @tool("read", reads)
-    async def list_globals(filter: Filter = None) -> list[dict]:
-        """List the PyRI global variables: name, uid, datatype, doc, tags, per_configuration, configuration and
-        updated_on, and, when known, source (where the value came from, such as the camera of an image) and
-        updated_by (the Robot Raconteur node that last changed it). Values are not included."""
-        return await run(procedures.list_globals, filter)
+    async def list_globals(
+        filter: Filter = None,
+        show_quiet: Annotated[
+            bool, Field(description="Also list the quiet variables (display:quiet) and quiet bundles")
+        ] = False,
+    ) -> list[dict]:
+        """List the PyRI global variables, as the WebUI's Globals list does. Each entry is a variable (kind
+        "variable": name, uid, datatype, doc, tags, per_configuration, configuration, updated_on and, when known,
+        source, such as the camera of an image, and updated_by) or a bundle (kind "bundle": name, members with their
+        key and datatype, attributes such as image_sequence:seq1). A bundle groups variables tagged bundle:<name>,
+        such as an image and its system state. Quiet variables, such as a capture's state, are only listed with
+        show_quiet, but are always in their bundle's members. Values are not included: see get_global."""
+        return await run(system_tools.list_globals, filter, show_quiet)
+
+    @tool("read", reads)
+    async def get_global(
+        name: Annotated[str, Field(description="The global variable's name")],
+        configuration: Annotated[
+            Optional[str],
+            Field(
+                description="For a per-configuration variable: the configuration whose value to read (default: the current one)"
+            ),
+        ] = None,
+    ) -> dict:
+        """Read a global variable: its value as JSON (numbers in radians and meters; structures as objects) with its
+        info and updated_on. A value too large to return (such as an image) is left out."""
+        return await run(system_tools.get_global, name, configuration)
+
+    @tool("write", writes)
+    async def set_global(
+        name: Annotated[str, Field(description="The global variable's name")],
+        value: Annotated[
+            Any,
+            Field(
+                description="The value: a string, a bool, a number, or a list of numbers (a list of lists for a "
+                "matrix), as the variable's datatype needs"
+            ),
+        ],
+        configuration: Annotated[
+            Optional[str],
+            Field(
+                description="For a per-configuration variable: the configuration whose value to set (default: the current one)"
+            ),
+        ] = None,
+        expected_updated_on: Annotated[
+            Optional[str],
+            Field(description="Refuse if the variable's updated_on (from get_global) is not this: it changed since"),
+        ] = None,
+    ) -> dict:
+        """Set a global variable of a simple type: string, bool, the numeric types and their arrays and matrices.
+        Other types (poses, images, ...) can't be set here. Procedures and the robot may read it at once."""
+        return await run(system_tools.set_global, name, value, configuration, expected_updated_on)
+
+    # --- Bundles, tags and configurations
+
+    Device = Annotated[
+        str, Field(description='The variable storage device: "globals" (default), "procedure" or another')
+    ]
+
+    @tool("read", reads)
+    async def list_bundles(
+        device: Device = "globals",
+        category: Annotated[
+            Optional[str],
+            Field(
+                description='A bundle attribute category, such as "image_sequence" or "image_capture", to list only those bundles'
+            ),
+        ] = None,
+    ) -> list[dict]:
+        """List the bundles of a device (name and number of members). A bundle groups variables tagged
+        bundle:<name>; an attribute tag (such as image_sequence:<name>) says what kind it is."""
+        return await run(system_tools.list_bundles, device, category)
+
+    @tool("read", reads)
+    async def get_bundle(
+        name: Annotated[str, Field(description="The bundle's name")], device: Device = "globals"
+    ) -> dict:
+        """The members of a bundle, sorted by their key (the param of their bundle tag), with their datatype and
+        tags."""
+        return await run(system_tools.get_bundle, name, device)
+
+    @tool("read", reads)
+    async def list_tags(
+        category: Annotated[
+            Optional[str], Field(description="A category, to list its defined tags; without it, the categories")
+        ] = None,
+    ) -> dict:
+        """The tag categories (doc, cardinality one or many, open_names, bundle_attribute, param_type), or one
+        category's defined tags. Tags are category:name or category:name=param, such as kind:joint_pose or
+        bundle:seq1=3."""
+        return await run(system_tools.list_tags, category)
+
+    @tool("write", writes)
+    async def update_tags(
+        name: Annotated[str, Field(description="The variable's name")],
+        add: Annotated[list[str], Field(description="Tags to add, such as kind:joint_pose")] = [],  # noqa: B006
+        remove: Annotated[list[str], Field(description="Tags to remove")] = [],  # noqa: B006
+        device: Device = "globals",
+    ) -> dict:
+        """Add and remove a variable's tags, in one change. A tag of a category whose names are not open must be
+        defined first (define_tag)."""
+        return await run(system_tools.update_tags, device, name, add, remove)
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+    async def define_tag(
+        category: Annotated[str, Field(description="An existing category (see list_tags)")],
+        name: Annotated[str, Field(description="The tag's name: letters, digits and _")],
+        doc: Annotated[str, Field(description="What the tag means")],
+        param_type: Annotated[
+            str, Field(description="none, string, number, numbers or bool: the type of its =param")
+        ] = "none",
+    ) -> dict:
+        """Define a tag in an existing category, so that variables can have it. New categories are made in the PyRI
+        WebUI."""
+        return await run(system_tools.define_tag, category, name, doc, param_type)
+
+    @tool("read", reads)
+    async def list_configurations() -> list[dict]:
+        """The configurations (such as real and sim): name, doc and is_current. A per-configuration global has a value
+        for each; the current configuration also chooses the active devices."""
+        return await run(system_tools.list_configurations)
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    async def set_current_configuration(name: Annotated[str, Field(description="The configuration's name")]) -> dict:
+        """Switch the current configuration. This switches the active devices (for example from the simulator to the
+        real robot) and the per-configuration globals' values: ask the user first. Refused while the main program
+        runs."""
+        return await run(system_tools.set_current_configuration, name)
+
+    # --- Devices
+
+    @tool("read", observes)
+    async def list_devices(
+        show_quiet: Annotated[
+            bool, Field(description="Also list the quiet devices (such as PyRI's own services) while they are ready")
+        ] = False,
+    ) -> list[dict]:
+        """The active devices: nickname (the name procedures use), device (its identifier name; empty for a raw
+        service added by URL), status (ready, error, connected or disconnected), display_flags and tags."""
+        return await run(system_tools.list_devices, show_quiet)
+
+    @tool("read", observes)
+    async def get_device_info(nickname: Annotated[str, Field(description="The device's nickname")]) -> dict:
+        """A device's info: the device manager's info (its identifiers, service URLs and types), its standard
+        DeviceInfo (manufacturer, model, ...) and its extended info."""
+        return await run(system_tools.get_device_info, nickname)
 
     def _sandbox_functions(query, full):
         functions = None
@@ -203,6 +348,38 @@ def create_server(
         """Release a checked-out procedure: delete its local file. Doesn't change anything in PyRI. Refused if the file
         has changes not written to PyRI, unless discard=true."""
         return await run(procedures.release_procedure, name, discard)
+
+    def _delete_procedure(name, discard):
+        ret = procedures.delete_procedure(name, discard)
+        if program_master is not None:
+            try:
+                program, _ = program_master.read_program(MAIN_PROGRAM)
+            except StoreError:
+                program = None
+            if program is not None:
+                steps = [s["name"] for s in program["steps"] if s["procedure"] == name]
+                if steps:
+                    ret["warning"] = f"The main program's steps {steps} run {name}: they will fail"
+        return ret
+
+    @tool("write", writes)
+    async def delete_procedure(
+        name: Name,
+        discard: Annotated[
+            bool, Field(description="Also drop a checked-out file that has changes not written to PyRI")
+        ] = False,
+    ) -> dict:
+        """Delete a procedure (PyRI or Blockly) from PyRI, and its checkout. Refused if the checked-out file has
+        changes not written to PyRI, unless discard=true. Warns if the main program runs it."""
+        return await run(_delete_procedure, name, discard)
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+    async def copy_procedure(
+        name: Name, new_name: Annotated[str, Field(description="The copy's name, which isn't used yet")]
+    ) -> dict:
+        """Copy a procedure (PyRI or Blockly) to a new name, with its tags and doc, as the WebUI's Copy does: the
+        copy's function is renamed after it."""
+        return await run(procedures.copy_procedure, name, new_name)
 
     @tool("run", moves)
     async def run_procedure(
