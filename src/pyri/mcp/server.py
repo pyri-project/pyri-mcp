@@ -12,6 +12,7 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .procedures import ProcedureError, Procedures
+from .help import HELP, prompt_text
 from .program import MAIN_PROGRAM, MainProgram, ProgramCheckouts
 from .system import SystemTools
 from .sandbox import check_procedure_name, params_to_strings
@@ -590,5 +591,18 @@ def create_server(
     async def clear_step_pointer() -> dict:
         """Clear the main program's step pointer: it starts again from its first step. Not while it runs."""
         return await run(need_program().control, "clear_step_pointer")
+
+    # --- Help
+
+    @mcp.resource("pyri://help", name="pyri-help", title="Working with PyRI", mime_type="text/markdown")
+    def pyri_help() -> str:
+        """How PyRI works and how to use these tools: procedures, the main program, globals, tags, bundles,
+        configurations, devices, units and safety"""
+        return HELP
+
+    @mcp.prompt(name="pyri", title="Work with PyRI")
+    def pyri_prompt(task: Annotated[str, Field(description="What to do in PyRI")] = "") -> str:
+        """Start working with the PyRI system: how it works, the safety rules and the workflow"""
+        return prompt_text(task)
 
     return mcp

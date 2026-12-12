@@ -189,3 +189,13 @@ def test_datetime_utc_to_iso():
     t[0]["seconds"] = 1765152000
     t[0]["nanoseconds"] = 5
     assert datetime_utc_to_iso(t) == "2025-12-08T00:00:00.000000005Z"
+
+
+async def test_help(server):
+    async with Client(server) as client:
+        resources = (await client.list_resources()).resources
+        assert [str(r.uri) for r in resources] == ["pyri://help"]
+        r = await client.read_resource("pyri://help")
+        assert "stop_all" in r.contents[0].text and "radians" in r.contents[0].text
+        p = await client.get_prompt("pyri", {"task": "add a step"})
+        assert "The task: add a step" in p.messages[0].content.text

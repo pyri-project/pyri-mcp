@@ -1,18 +1,22 @@
 # pyri-mcp
 
 An [MCP](https://modelcontextprotocol.io) server for [PyRI](http://pyri.tech). It lets Claude Code, and other MCP clients, work with
-the procedures of a running PyRI system.
+a running PyRI system.
 
 It can:
 
-* list procedures, user modules, globals and sandbox functions;
-* check out a PyRI (Python) procedure or a user module to a file, so that Claude edits it with its normal file tools;
+* list procedures, user modules, globals, bundles, tags, configurations, devices and sandbox functions;
+* check out a PyRI (Python) procedure, a user module or the main program to a file, so that Claude edits it with its
+  normal file tools;
 * write the file back to PyRI, refusing if it changed in PyRI since it was checked out, and report the sandbox's
   diagnostics (a user module that fails to load shows its traceback, with the source, line and column);
-* release the checkout;
-* create, rename and delete user modules;
+* create, copy, rename and delete procedures and user modules;
 * run a procedure (stored, or a user module procedure) and return what it printed, its result code, and the
-  traceback if it failed.
+  traceback if it failed;
+* run, step, pause and stop the main program (the system's state machine), and follow it with its state and the
+  sandbox's output;
+* read and set global variables, and change their tags;
+* stop everything (`stop_all`).
 
 It doesn't read or edit Blockly procedures yet.
 
@@ -36,9 +40,14 @@ Options:
 * `--device-manager-url URL`: the PyRI device manager. The default is
   `rr+tcp://localhost:59902?service=device_manager`, the one `pyri-core` starts.
 * `--device-manager-identifier ID`: find the device manager by discovery instead of a URL.
-* `--checkout-dir DIR`: where procedures are checked out; user modules go to its `user_modules` folder. The default is
-  `.pyri/procedures` in the folder Claude Code starts the server in (the project folder), so Claude can edit them
-  without extra permissions. Add `.pyri/` to the project's `.gitignore`.
+* `--checkout-dir DIR`: where procedures are checked out; user modules go to its `user_modules` folder and the main
+  program to `programs/main.yaml`. The default is `.pyri/procedures` in the folder Claude Code starts the server in
+  (the project folder), so Claude can edit them without extra permissions. Add `.pyri/` to the project's
+  `.gitignore`.
+* `--read-only`: only the tools that don't change PyRI (lists, reads, checkouts, the program's state, the output) and
+  the ones that stop (`stop_all`, `stop_program`, `pause_program`). For reviewing a system.
+* `--allow-run`: with `--read-only`, also the tools that run procedures and the main program (`run_procedure`,
+  `run_program`, `step_program`).
 
 For example, for a PyRI system on another machine:
 
@@ -51,11 +60,19 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | Tool | What it does |
 | --- | --- |
 | `list_procedures(filter?)` | The procedures: name, `uid`, kind (`pyri` or `blockly`), doc, tags, `updated_on`, `parameters`, and the local file if checked out. Without a filter, also the user module procedures (kind `module`, named `module.function`, `read_only`: they are edited as their module). |
-| `list_globals(filter?)` | The global variables: name, `uid`, datatype, doc, tags, configuration, `updated_on`, and when known `source` and `updated_by`. No values. |
+| `list_globals(filter?, show_quiet?)` | The global variables and their bundles, as the WebUI lists them: each variable (name, `uid`, datatype, doc, tags, configuration, `updated_on`, and when known `source` and `updated_by`; no values) and each bundle (its members and keys). Quiet variables only with `show_quiet`. |
+| `get_global(name, configuration?)` | A global's value as JSON, with its info. With a configuration, that configuration's value of a per-configuration global. |
+| `set_global(name, value, configuration?, expected_updated_on?)` | Set a global of a simple type (string, bool, numbers, their arrays and matrices). |
+| `list_bundles(device?, category?)`, `get_bundle(name, device?)` | The bundles (such as image captures and sequences) and their members. |
+| `list_tags(category?)`, `update_tags(name, add?, remove?, device?)`, `define_tag(category, name, doc, param_type?)` | Tag categories and definitions; change a variable's tags; define a tag in an existing category. |
+| `list_configurations()`, `set_current_configuration(name)` | The configurations (such as real and sim); switch the current one, which switches the active devices. Refused while the main program runs. |
+| `list_devices(show_quiet?)`, `get_device_info(nickname)` | The active devices with their status, and a device's info. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
 | `read_procedure(name)` | Check out a PyRI procedure to `<checkout-dir>/<name>.py`. A name that doesn't exist yet gives a new procedure. |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. |
 | `release_procedure(name, discard?)` | Delete the local file. Refused if it has changes that weren't written, unless `discard`. |
+| `copy_procedure(name, new_name)` | Copy a procedure (PyRI or Blockly), with its function renamed after the copy. |
+| `delete_procedure(name, discard?)` | Delete a procedure and its checkout. Warns if the main program runs it. |
 | `run_procedure(name, params?, timeout?)` | Run a stored procedure, or a user module procedure (`module.function`), in the sandbox. Returns `status` (`success`, `failed` or `timeout`), `result_code`, `printed`, `run_number` (the sandbox's number for the run) and, on failure, `error` (the traceback). It is stopped after `timeout` seconds (default 60). |
 | `list_user_modules(filter?)` | The user modules: name, `uid`, doc, tags, `updated_on`, their `procedures`, their `diagnostics` (why one failed to load), and the local file if checked out. |
 | `read_user_module(name)` | Check out a user module to `<checkout-dir>/user_modules/<name>.py`. |
@@ -64,6 +81,16 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `release_user_module(name, discard?)` | Delete the local file. Refused if it has changes that weren't written, unless `discard`. |
 | `rename_user_module(name, new_name)` | Rename a user module, and its checkout. What imports or calls it isn't changed: see the returned diagnostics. |
 | `delete_user_module(name, discard?)` | Delete a user module and its checkout. Refused if the checkout has changes that weren't written, unless `discard`. |
+| `read_program()`, `write_program(force?, while_running?)`, `release_program(discard?)` | Check out the main program to `<checkout-dir>/programs/main.yaml`, save it (the program master reloads it; refused while it runs, unless `while_running`), release it. |
+| `get_program_state()` | The main program's state: running, stepping, error, the step pointer and the step names. |
+| `run_program()`, `step_program()` | Run the main program from its step pointer, or one step. They return at once. |
+| `pause_program()`, `stop_program()` | Pause after the current step; stop now. |
+| `clear_program_errors()`, `set_step_pointer(step)`, `clear_step_pointer()` | Clear the error state; move the step pointer. |
+| `get_output(since_run?, max_entries?)` | What the sandbox printed since the previous call: procedures' output, errors with tracebacks, status lines, with their run numbers. |
+| `stop_all()` | Stop every running procedure, whoever started it, and with it the main program. |
+
+The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
+tags, bundles, configurations, devices, units and the safety rules.
 
 `filter` is a MongoDB-style query on each variable, evaluated by the PyRI variable storage, for example
 `{"tags": "kind:joint_pose"}`, `{"name": {"$in": ["a", "b"]}}` or `{"source.name": "camera1"}`. See the variable
@@ -119,3 +146,47 @@ checks that the procedure hasn't changed since the checkout (its `updated_on`), 
 silently. The checkout also keeps the procedure's `uid`, which stays the same when it is renamed: if the procedure was
 renamed in PyRI since the checkout, the write says its new name, and if it was deleted and created again, the write
 says so, instead of treating it as the same procedure.
+
+## The main program
+
+The main program is the state machine the PyRI program master runs (the WebUI's Program page). `read_program` checks
+it out as YAML, with no UUIDs: steps are named, and a jump names its target step.
+
+```yaml
+steps:
+  - name: pick
+    procedure: pick_part
+    args: [part1]
+    next:
+      - {result: DEFAULT, op: next}
+      - {result: failed, op: jump, target: retry}
+  - name: retry
+    procedure: reset_gripper
+    next:
+      - {result: DEFAULT, op: jump, target: pick}
+```
+
+Each step runs a procedure with its args (strings). Its result picks the next rule: `next`, `jump` (with `target`),
+`stop` or `error`; a result with no rule takes the `DEFAULT` rule, or goes on to the next step. When the file is
+written, a step keeps its identity (its UUID in PyRI) by its name, so the step pointer stays on it. The write checks
+that step names are unique and that jump targets exist, and warns about procedures that don't exist.
+
+`run_program` returns at once: the program runs until a step stops it, an error, or `stop_program`. Follow it with
+`get_program_state` and `get_output`.
+
+## Safety
+
+`run_procedure`, `run_program` and `step_program` can move the robot. Claude Code asks before each call of a tool
+unless it is allowed. You can allow these for a session, or in the project's settings, so that Claude runs and tests
+procedures without asking: **this lets Claude move the hardware without asking you**. Do it only with a simulated
+robot (a `sim` configuration), never with a real one.
+
+Never allow `set_current_configuration` without asking: it switches the active devices, for example from the
+simulator to the real robot.
+
+`stop_all` is always available (also with `--read-only`): it stops every running procedure, and with them the main
+program. A procedure is stopped when it calls a sandbox function: a loop that calls none can't be stopped, so make
+loops call one, such as `time_wait`.
+
+For a review of a system without changing it, start the server with `--read-only` (and `--allow-run` if Claude may
+run procedures).
