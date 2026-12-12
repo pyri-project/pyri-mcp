@@ -38,7 +38,21 @@ def main(argv=None):
         help="Where procedures are checked out (default .pyri/procedures in the current folder). User modules are "
         "checked out to its user_modules folder",
     )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Only the tools that don't change PyRI (lists, reading, checkouts, state, output) and the ones that stop "
+        "(stop_all, stop_program, pause_program)",
+    )
+    parser.add_argument(
+        "--allow-run",
+        action="store_true",
+        help="With --read-only, also the tools that run procedures and the main program (run_procedure, run_program, "
+        "step_program)",
+    )
     args = parser.parse_args(argv)
+    if args.allow_run and not args.read_only:
+        parser.error("--allow-run only goes with --read-only: without it, every tool is available")
 
     url = args.device_manager_url
     if url is None and args.device_manager_identifier is None:
@@ -49,6 +63,7 @@ def main(argv=None):
     import anyio
     from mcp.server.stdio import stdio_server
 
+    from .program import RRProgramMaster
     from .sandbox import RRSandbox
     from .server import create_server
     from .store import DeviceManagerConnection, RRVariableStore
@@ -57,7 +72,14 @@ def main(argv=None):
         device_manager_url=url, device_manager_identifier=args.device_manager_identifier
     )
     store = RRVariableStore(connection=connection)
-    server = create_server(store, os.path.abspath(args.checkout_dir), RRSandbox(connection))
+    server = create_server(
+        store,
+        os.path.abspath(args.checkout_dir),
+        RRSandbox(connection),
+        RRProgramMaster(connection),
+        read_only=args.read_only,
+        allow_run=args.allow_run,
+    )
 
     async def serve():
         async with stdio_server(stdout=anyio.wrap_file(mcp_out)) as (read_stream, write_stream):

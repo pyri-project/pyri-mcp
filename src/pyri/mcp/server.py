@@ -12,6 +12,7 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .procedures import ProcedureError, Procedures
+from .program import MainProgram, ProgramCheckouts
 from .sandbox import check_procedure_name, params_to_strings
 from .store import StoreError, VariableStore
 
@@ -38,7 +39,15 @@ To create a procedure, read_procedure a new name: it starts a new file.
 User modules work the same with read_user_module, write_user_module and release_user_module; create_user_module
 creates one. write_user_module returns the sandbox's diagnostics: records with a one-line message, the full text
 (a module that fails to load shows its traceback), the source_type and source_name, the line and column (from 1; 0 if
-unknown) and the related sources in the traceback. run_procedure runs a procedure (stored or module.function) and returns what it printed and its result."""
+unknown) and the related sources in the traceback. run_procedure runs a procedure (stored or module.function) and returns what it printed and its result.
+
+The main program is the system's state machine, run by the PyRI program master: a list of steps, each running a
+procedure, with next rules that choose the following step from the procedure's result. read_program checks it out to a
+YAML file (steps are named; a jump names its target step); edit it, then write_program. get_program_state says whether
+it runs and at which step; run_program, step_program, pause_program and stop_program control it. run_program returns
+at once: follow the run with get_program_state and get_output (what its procedures print).
+
+If something goes wrong, call stop_all: it stops every running procedure, and with it the main program."""
 
 Filter = Annotated[
     Optional[dict[str, Any]],
@@ -70,11 +79,53 @@ DEFAULT_RUN_TIMEOUT = 60.0
 MAX_RUN_TIMEOUT = 3600.0
 
 
-def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer:
+def create_server(
+    store: VariableStore,
+    checkout_dir,
+    sandbox=None,
+    program_master=None,
+    read_only: bool = False,
+    allow_run: bool = False,
+) -> MCPServer:
     """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
-    the user modules and their diagnostics. Without it, those aren't available."""
+    the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
+    for the main program. Without them, those tools fail.
+
+    read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
+    ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
+    procedures and the main program."""
     procedures = Procedures(store, checkout_dir, sandbox)
+    main_program = None
+    if program_master is not None:
+        main_program = MainProgram(
+            ProgramCheckouts(store, procedures.checkout_dir / "programs", procedures.procedures.index, program_master),
+            program_master,
+            procedures.known_procedure_names,
+        )
     lock = asyncio.Lock()
+
+    def tool(kind, annotations):
+        """Register a tool, unless the flags leave it out. kind: read (doesn't change PyRI), stop, run or write"""
+        if kind in ("read", "stop") or (kind == "run" and (allow_run or not read_only)) or not read_only:
+            return mcp.tool(annotations=annotations)
+        return lambda f: f
+
+    def need_sandbox():
+        if sandbox is None:
+            raise ToolError("pyri-mcp has no connection to the PyRI sandbox")
+        return sandbox
+
+    def need_program():
+        if main_program is None:
+            raise ToolError("pyri-mcp has no connection to the PyRI program master")
+        return main_program
+
+    async def unlocked(fn, *args):
+        """Run a blocking call in a thread, not waiting for the other tools: stopping must work while they run"""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except (ProcedureError, StoreError) as e:
+            raise ToolError(str(e)) from e
 
     async def run(fn, *args):
         """Run a blocking call in a thread, one at a time, and turn expected failures into tool errors"""
@@ -86,12 +137,15 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
 
     mcp = MCPServer(name="pyri", title="PyRI", instructions=INSTRUCTIONS)
 
-    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+    reads = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     checkout = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
     writes = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
     release = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+    moves = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+    stops = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+    observes = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 
-    @mcp.tool(annotations=read_only)
+    @tool("read", reads)
     async def list_procedures(filter: Filter = None) -> list[dict]:
         """List the PyRI procedures: name, uid, kind ("pyri", "blockly" or "module"), doc, tags, updated_on and, when
         the sandbox is reachable, parameters. The uid stays the same when a procedure is renamed. A procedure that is
@@ -100,7 +154,7 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         listed too."""
         return await run(procedures.list_procedures, filter)
 
-    @mcp.tool(annotations=read_only)
+    @tool("read", reads)
     async def list_globals(filter: Filter = None) -> list[dict]:
         """List the PyRI global variables: name, uid, datatype, doc, tags, per_configuration, configuration and
         updated_on, and, when known, source (where the value came from, such as the camera of an image) and
@@ -116,7 +170,7 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
                 log.warning("Listing the sandbox functions of the plugins installed here: %s", e)
         return sandbox_functions.list_sandbox_functions(query, full, functions)
 
-    @mcp.tool(annotations=read_only)
+    @tool("read", reads)
     async def list_sandbox_functions(
         query: Annotated[
             Optional[str],
@@ -130,27 +184,27 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         the PyRI plugins installed with pyri-mcp are listed."""
         return await run(functools.partial(_sandbox_functions, query, full))
 
-    @mcp.tool(annotations=checkout)
+    @tool("read", checkout)
     async def read_procedure(name: Name, overwrite_local: OverwriteLocal = False) -> dict:
         """Check out a PyRI procedure to a local file, and return the file's path. Edit the file with your file tools,
         then call write_procedure. If the procedure doesn't exist, a new one is started in the file. Reading again
         refreshes the file from PyRI. Doesn't change anything in PyRI."""
         return await run(procedures.read_procedure, name, overwrite_local)
 
-    @mcp.tool(annotations=writes)
+    @tool("write", writes)
     async def write_procedure(name: Name, force: Force = False) -> dict:
         """Save a checked-out procedure's file to PyRI, creating the procedure if it is new. The source must parse and
         define a function with the procedure's name. Refused if the procedure changed in PyRI since it was checked out,
         unless force=true. The checkout stays open. Returns the sandbox's diagnostics about this procedure."""
         return await run(procedures.write_procedure, name, force)
 
-    @mcp.tool(annotations=release)
+    @tool("read", release)
     async def release_procedure(name: Name, discard: Discard = False) -> dict:
         """Release a checked-out procedure: delete its local file. Doesn't change anything in PyRI. Refused if the file
         has changes not written to PyRI, unless discard=true."""
         return await run(procedures.release_procedure, name, discard)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    @tool("run", moves)
     async def run_procedure(
         name: Annotated[
             str,
@@ -176,8 +230,7 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         and returns status ("success", "failed" or "timeout"), result_code (the procedure's result, "SUCCESS" unless it
         set one), printed (what it printed), run_number (the sandbox's number for the run, which its output in the PyRI
         WebUI carries) and, when it failed, error (the traceback). The sandbox runs one procedure at a time."""
-        if sandbox is None:
-            raise ToolError("pyri-mcp has no connection to the PyRI sandbox")
+        need_sandbox()
         err = check_procedure_name(name)
         if err is not None:
             raise ToolError(err)
@@ -192,21 +245,21 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         except StoreError as e:
             raise ToolError(str(e)) from e
 
-    @mcp.tool(annotations=read_only)
+    @tool("read", reads)
     async def list_user_modules(filter: Filter = None) -> list[dict]:
         """List the PyRI user modules: name, uid, doc, tags and updated_on, and, when the sandbox is reachable,
         procedures (its module.function procedures) and diagnostics (why it failed to load, if it did). A checked-out
         module also has "checkout": its local file and whether it has changes not yet written to PyRI."""
         return await run(procedures.list_user_modules, filter)
 
-    @mcp.tool(annotations=checkout)
+    @tool("read", checkout)
     async def read_user_module(name: ModuleName, overwrite_local: OverwriteLocal = False) -> dict:
         """Check out a user module to a local file, and return the file's path. Edit the file with your file tools,
         then call write_user_module. Reading again refreshes the file from PyRI. Doesn't change anything in PyRI. To
         create a module, call create_user_module."""
         return await run(procedures.read_user_module, name, overwrite_local)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
     async def create_user_module(
         name: ModuleName,
         doc: Annotated[Optional[str], Field(description="A short description of the module")] = None,
@@ -215,26 +268,26 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         call write_user_module."""
         return await run(procedures.create_user_module, name, doc)
 
-    @mcp.tool(annotations=writes)
+    @tool("write", writes)
     async def write_user_module(name: ModuleName, force: Force = False) -> dict:
         """Save a checked-out user module's file to PyRI. The source must parse. Refused if the module changed in PyRI
         since it was checked out, unless force=true. The checkout stays open. Returns the sandbox's diagnostics, for
         all the user modules: check them, a module that fails to load (or breaks one that imports it) is there."""
         return await run(procedures.write_user_module, name, force)
 
-    @mcp.tool(annotations=release)
+    @tool("read", release)
     async def release_user_module(name: ModuleName, discard: Discard = False) -> dict:
         """Release a checked-out user module: delete its local file. Doesn't change anything in PyRI. Refused if the
         file has changes not written to PyRI, unless discard=true."""
         return await run(procedures.release_user_module, name, discard)
 
-    @mcp.tool(annotations=writes)
+    @tool("write", writes)
     async def rename_user_module(name: ModuleName, new_name: ModuleName) -> dict:
         """Rename a user module in PyRI (and its checkout, if any). Modules that import it and procedures that call its
         procedures are not changed: the returned diagnostics show what broke."""
         return await run(procedures.rename_user_module, name, new_name)
 
-    @mcp.tool(annotations=writes)
+    @tool("write", writes)
     async def delete_user_module(
         name: ModuleName,
         discard: Annotated[
@@ -244,5 +297,121 @@ def create_server(store: VariableStore, checkout_dir, sandbox=None) -> MCPServer
         """Delete a user module from PyRI, and its checkout. Refused if the checked-out file has changes not written to
         PyRI, unless discard=true. Returns the diagnostics: what used the module now fails."""
         return await run(procedures.delete_user_module, name, discard)
+
+    # --- Stopping and output
+
+    @tool("stop", stops)
+    async def stop_all() -> dict:
+        """Stop every procedure running in the PyRI sandbox, whoever started it (this server, the WebUI, VS Code), as
+        the WebUI's Stop All does. A running main program stops too: its step's procedure fails. Call this first when
+        something goes wrong. A loop that calls no sandbox function can't be stopped this way."""
+        await unlocked(need_sandbox().stop_all)
+        return {"stopped": True}
+
+    @tool("read", observes)
+    async def get_output(
+        since_run: Annotated[
+            Optional[int],
+            Field(
+                description="Return the output of this run number and later runs that is still kept, instead of what "
+                "came since the last call",
+                ge=0,
+            ),
+        ] = None,
+        max_entries: Annotated[int, Field(description="At most this many entries", gt=0, le=2000)] = 200,
+    ) -> dict:
+        """What the PyRI sandbox printed: the output of procedures (also those of the main program, and those started
+        elsewhere), their errors with tracebacks, and status lines. Each entry has type (output, error, status, info,
+        debug), time, procedure, run_number, text and call_path. pyri-mcp collects the output from the first time a tool
+        needs it: each call returns what came since the previous one ("more": true if max_entries cut it short)."""
+        sb = need_sandbox()
+        return await unlocked(sb.get_output, since_run, int(max_entries))
+
+    # --- The main program
+
+    @tool("read", checkout)
+    async def read_program(overwrite_local: OverwriteLocal = False) -> dict:
+        """Check out the main program (the state machine the program master runs) to a local YAML file, and return its
+        path. Each step has a name, a procedure, args (strings) and next rules: {result, op} where op is next, stop,
+        error or jump (with target: a step's name). A result with no rule takes the DEFAULT rule, or goes on to the
+        next step; a failed procedure gives the result ERROR. Edit the file, then call write_program. If there is no
+        main program yet, an empty one is started. Doesn't change anything in PyRI."""
+        return await run(need_program().read, overwrite_local)
+
+    @tool("write", writes)
+    async def write_program(
+        force: Force = False,
+        while_running: Annotated[
+            bool,
+            Field(
+                description="Write even while the main program runs: the program master takes it up at its next step"
+            ),
+        ] = False,
+    ) -> dict:
+        """Save the checked-out main program to PyRI, creating it if it is new, and make the program master reload
+        it. The file must be valid: unique step names, jump targets that exist. Steps keep their identity by name, so
+        the step pointer stays on its step. Refused if the program changed in PyRI since the checkout (unless force),
+        or while it runs (unless while_running). Warns about steps that run procedures that don't exist."""
+        return await run(need_program().write, force, while_running)
+
+    @tool("read", release)
+    async def release_program(discard: Discard = False) -> dict:
+        """Release the checked-out main program: delete its local file. Doesn't change anything in PyRI. Refused if
+        the file has changes not written to PyRI, unless discard=true."""
+        return await run(need_program().release, discard)
+
+    @tool("read", observes)
+    async def get_program_state() -> dict:
+        """The program master's state: flags (ready, error, stopped, running, stepping, paused, ...), running,
+        stepping, the active program, current_step (the step pointer: the step that runs next, or now) and the
+        program's step names. procedure_paused is set when the step's procedure is paused in the debugger."""
+        return await unlocked(need_program().state)
+
+    @tool("run", moves)
+    async def run_program() -> dict:
+        """Run the main program from its step pointer (the first step if it has none), as the WebUI's Run does: it
+        can move the robot. Returns at once with the state; the program runs until a step stops it, an error, or
+        stop_program. Follow it with get_program_state and get_output. Clear errors first (clear_program_errors)."""
+        mp = need_program()
+        if sandbox is not None:
+            await unlocked(sandbox.start_output)
+        return await unlocked(mp.control, "run")
+
+    @tool("run", moves)
+    async def step_program() -> dict:
+        """Run one step of the main program (the one at the step pointer), then stop on the next one. It can move the
+        robot. Returns at once: get_program_state says when the step is done."""
+        mp = need_program()
+        if sandbox is not None:
+            await unlocked(sandbox.start_output)
+        return await unlocked(mp.control, "step_one")
+
+    @tool("stop", stops)
+    async def pause_program() -> dict:
+        """Pause the main program after its current step. run_program goes on from there."""
+        return await unlocked(need_program().control, "pause")
+
+    @tool("stop", stops)
+    async def stop_program() -> dict:
+        """Stop the main program: its running procedure is aborted. The step pointer stays where it was."""
+        return await unlocked(need_program().control, "stop")
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    async def clear_program_errors() -> dict:
+        """Clear the main program's error state (it must be stopped or paused), so that it can run again."""
+        return await run(need_program().control, "clear_errors")
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    async def set_step_pointer(
+        step: Annotated[str, Field(description="The name of a step of the main program")],
+    ) -> dict:
+        """Move the main program's step pointer to a step: run_program or step_program start there. Not while it runs;
+        clear its errors first."""
+        return await run(need_program().control, "setf_step_pointer_by_name", step)
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    async def clear_step_pointer() -> dict:
+        """Clear the main program's step pointer: it starts again from its first step. Not while it runs."""
+        return await run(need_program().control, "clear_step_pointer")
 
     return mcp

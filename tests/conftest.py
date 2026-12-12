@@ -102,6 +102,9 @@ class FakeSandbox:
         self.runs = []
         self.run_result = None
         self.available = True
+        from pyri.mcp.sandbox import OutputBuffer
+
+        self.output = OutputBuffer(lambda: None)
 
     def _check(self):
         if not self.available:
@@ -173,6 +176,76 @@ class FakeSandbox:
             "run_number": 1,
         }
 
+    def stop_all(self):
+        self._check()
+        self.stopped = getattr(self, "stopped", 0) + 1
+
+    def start_output(self):
+        self._check()
+        self.output_started = True
+
+    def get_output(self, since_run, max_entries):
+        self._check()
+        self.output_started = True
+        return self.output.read(since_run, max_entries)
+
+
+class FakeProgramMaster:
+    """The program master, with the program stored in the fake store. state flags follow the calls"""
+
+    def __init__(self, store):
+        self.store = store
+        self.calls = []
+        self.flags = ["ready", "stopped"]
+        self.current_step = None
+        self.available = True
+
+    def _check(self):
+        if not self.available:
+            raise ServiceUnavailable("Could not connect to the PyRI program master")
+
+    def read_program(self, name):
+        import copy
+
+        value, info = self.store.get_variable("program", name)
+        if info.datatype != "tech.pyri.program_master.PyriProgram":
+            raise StoreError("not a program")
+        return copy.deepcopy(value), info
+
+    def write_program(self, name, program, create):
+        import copy
+
+        self.calls.append(("write", name, create))
+        if create:
+            if ("program", name) in self.store.vars:
+                raise StoreError(f"Variable {name} already exists")
+            doc = "Main program"
+        else:
+            _, info = self.store.get_variable("program", name)
+            doc = info.doc
+        self.store.put(
+            "program", name, copy.deepcopy(program), ["system:program"], "tech.pyri.program_master.PyriProgram", doc
+        )
+
+    def state(self):
+        from pyri.mcp.program import STATE_FLAGS, state_to_dict
+
+        self._check()
+        flags = 0
+        for f in self.flags:
+            flags |= STATE_FLAGS[f]
+        return state_to_dict(flags, "main", self.current_step)
+
+    def call(self, op, *args):
+        self._check()
+        self.calls.append((op, *args))
+        if op == "run":
+            self.flags = ["ready", "running"]
+        elif op == "stop":
+            self.flags = ["ready", "stopped"]
+        elif op == "setf_step_pointer_by_name":
+            self.current_step = args[0]
+
 
 def pytest_collection_modifyitems(items):
     """Run the async tests with anyio (installed with mcp), whether or not pytest-asyncio is installed"""
@@ -205,3 +278,8 @@ def store():
 @pytest.fixture
 def sandbox(store):
     return FakeSandbox(store)
+
+
+@pytest.fixture
+def program_master(store):
+    return FakeProgramMaster(store)

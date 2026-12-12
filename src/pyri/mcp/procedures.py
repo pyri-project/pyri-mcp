@@ -168,10 +168,28 @@ class _Checkouts:
         if self.tag not in info.tags or not isinstance(value, str):
             raise ConflictError(f"{name} in PyRI is not a {self.noun} pyri-mcp can edit (tags {info.tags})")
 
+    # --- The stored value. Procedures and user modules are strings; other kinds (the main program) override these
+
+    suffix = ".py"
+
+    def get_value(self, name: str):
+        """(value, info) of the variable. Raises VariableNotFound"""
+        return self.store.get_variable(self.device, name)
+
+    def same_value(self, value, src: str) -> bool:
+        """True if the stored value is what the file's text gives"""
+        return value == src
+
+    def add_value(self, name: str, src: str) -> None:
+        self.store.add_string_variable(self.device, name, src, [self.tag], self.new_doc)
+
+    def set_value(self, name: str, src: str, current) -> None:
+        self.store.set_string_variable(self.device, name, src)
+
     # --- Files
 
     def path(self, name: str) -> Path:
-        return self.checkout_dir / f"{name}.py"
+        return self.checkout_dir / f"{name}{self.suffix}"
 
     def read_file(self, name: str) -> Optional[str]:
         """The file's text, with its line endings as \n (an editor on Windows may save \r\n): sources are stored
@@ -241,7 +259,7 @@ class _Checkouts:
         self.check_source(name, src, str(self.path(name)))
 
         try:
-            current, info = self.store.get_variable(self.device, name)
+            current, info = self.get_value(name)
         except VariableNotFound:
             current, info = None, None
 
@@ -260,11 +278,11 @@ class _Checkouts:
                     f"{name} was deleted in PyRI since it was checked out. Call {self.write_tool} with force=true to "
                     "create it again"
                 )
-            self.store.add_string_variable(self.device, name, src, [self.tag], self.new_doc)
+            self.add_value(name, src)
             action = "created"
         else:
             self.check_editable(name, current, info)
-            if current == src:
+            if self.same_value(current, src):
                 action = "unchanged"
             elif not entry.get("new") and entry.get("uid") and info.uid and info.uid != entry["uid"] and not force:
                 raise ConflictError(
@@ -286,7 +304,7 @@ class _Checkouts:
                         f"{self.read_tool} with overwrite_local=true, and merge. Or call {self.write_tool} with "
                         "force=true to replace the other edit"
                     )
-                self.store.set_string_variable(self.device, name, src)
+                self.set_value(name, src, current)
                 action = "written"
 
         # Record what is in PyRI now. If someone else wrote in between, keep the old updated_on, so that the next
@@ -299,10 +317,10 @@ class _Checkouts:
     def _record(self, name: str, src: str, entry: dict, index: dict, ret: Optional[dict] = None) -> None:
         """Make the checkout's entry follow what is in PyRI, if it is the file's text"""
         try:
-            after, info = self.store.get_variable(self.device, name)
+            after, info = self.get_value(name)
         except VariableNotFound:
             after, info = None, None
-        if after == src and info is not None:
+        if info is not None and self.same_value(after, src):
             index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(src), "uid": info.uid}
             if ret is not None:
                 ret["updated_on"] = info.updated_on
@@ -595,6 +613,15 @@ class Procedures:
                         }
                     )
         return ret
+
+    def known_procedure_names(self) -> Optional[set]:
+        """The names a program step can run: the stored procedures, and the user module procedures when the sandbox is
+        reachable"""
+        infos = self.store.query_variables_info({"device": PROCEDURE_DEVICE})
+        names = {i.name for i in infos}
+        for sp in self._sandbox_procedures() or []:
+            names.add(sp.get("name"))
+        return names
 
     def read_procedure(self, name: str, overwrite_local: bool = False) -> dict:
         if isinstance(name, str) and _MODULE_PROCEDURE_RE.fullmatch(name):

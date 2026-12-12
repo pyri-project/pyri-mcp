@@ -47,6 +47,19 @@ async def test_tools_and_annotations(server):
             "release_user_module",
             "rename_user_module",
             "delete_user_module",
+            "stop_all",
+            "get_output",
+            "read_program",
+            "write_program",
+            "release_program",
+            "get_program_state",
+            "run_program",
+            "step_program",
+            "pause_program",
+            "stop_program",
+            "clear_program_errors",
+            "set_step_pointer",
+            "clear_step_pointer",
         }
         for name in ("list_procedures", "list_globals", "list_sandbox_functions", "list_user_modules"):
             assert tools[name].annotations.read_only_hint is True
