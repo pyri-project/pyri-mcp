@@ -46,6 +46,14 @@ class Sandbox(Protocol):
         """Stop every procedure the sandbox runs, whoever started it"""
         ...
 
+    def compile_blockly(self, blockly_json: str) -> dict:
+        """Check a Blockly procedure and compile it: {python, problems, warnings, saved}"""
+        ...
+
+    def blockly_block_catalog(self) -> List[dict]:
+        """The blocks' fields and inputs: see the sandbox's getf_blockly_block_catalog"""
+        ...
+
     def start_output(self) -> None:
         """Start collecting the sandbox's output for get_output, if it isn't collected yet"""
         ...
@@ -246,6 +254,13 @@ class RRSandbox:
     def stop_all(self) -> None:
         c = self._client()
         call_rr(c.stop_all)
+
+    def compile_blockly(self, blockly_json: str) -> dict:
+        c = self._client()
+        return json.loads(call_rr(lambda: c.compile_blockly_procedure(blockly_json)))
+
+    def blockly_block_catalog(self) -> List[dict]:
+        return self._json("getf_blockly_block_catalog")
 
     def start_output(self) -> None:
         self.output.start()

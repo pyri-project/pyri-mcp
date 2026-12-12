@@ -18,8 +18,6 @@ It can:
 * read and set global variables, and change their tags;
 * stop everything (`stop_all`).
 
-It doesn't read or edit Blockly procedures yet.
-
 ## Install
 
 ```
@@ -68,8 +66,10 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `list_configurations()`, `set_current_configuration(name)` | The configurations (such as real and sim); switch the current one, which switches the active devices. Refused while the main program runs. |
 | `list_devices(show_quiet?)`, `get_device_info(nickname)` | The active devices with their status, and a device's info. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
-| `read_procedure(name)` | Check out a PyRI procedure to `<checkout-dir>/<name>.py`. A name that doesn't exist yet gives a new procedure. |
-| `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. |
+| `read_procedure(name, kind?)` | Check out a procedure: a PyRI one to `<checkout-dir>/<name>.py`, a Blockly one to `<checkout-dir>/<name>.blockly.yaml` (see [Blockly procedures](#blockly-procedures)). A name that doesn't exist yet gives a new procedure of `kind` (`pyri` by default, or `blockly`). |
+| `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. A Blockly procedure is checked with Blockly first: problems refuse the write, warnings are returned. |
+| `blockly_python(name, from_checkout?)` | The Python a Blockly procedure compiles to, with any problems. |
+| `blockly_block_catalog(query?, category?, full?)` | The Blockly blocks: their type, category, fields (with dropdown values), inputs, and the sandbox function each calls. |
 | `release_procedure(name, discard?)` | Delete the local file. Refused if it has changes that weren't written, unless `discard`. |
 | `copy_procedure(name, new_name)` | Copy a procedure (PyRI or Blockly), with its function renamed after the copy. |
 | `delete_procedure(name, discard?)` | Delete a procedure and its checkout. Warns if the main program runs it. |
@@ -146,6 +146,31 @@ checks that the procedure hasn't changed since the checkout (its `updated_on`), 
 silently. The checkout also keeps the procedure's `uid`, which stays the same when it is renamed: if the procedure was
 renamed in PyRI since the checkout, the write says its new name, and if it was deleted and created again, the write
 says so, instead of treating it as the same procedure.
+
+## Blockly procedures
+
+A Blockly procedure is checked out as a tree in YAML, not as Blockly's JSON:
+
+```yaml
+procedure: blink
+params: [count]
+body:
+  - controls_repeat_ext:
+      TIMES: {variables_get: {VAR: count}}
+      DO:
+        - text_print: {TEXT: {text: {TEXT: 'on'}}}
+        - time_wait: {SECONDS: {math_number: {NUM: 0.5}}}
+  - proc_result_set: {VALUE: {text: {TEXT: DONE}}}
+```
+
+A block is `{type: {...}}`: a field is a scalar, a value input is a block, a statement input is a list of blocks, and a
+variable field is the variable's name. `controls_if` has `branches: [{if: block, do: [blocks]}]` and `else: [blocks]`;
+`lists_create_with` and `text_join` have `items: [blocks]`; `comment:` is a block's comment. The write turns it back
+into Blockly JSON, keeping the ids and positions of the blocks that stayed in place, so the WebUI's layout survives,
+and checks it with Blockly in the sandbox: an unknown block, field or input, a dropdown value that doesn't exist, or a
+block in the wrong kind of input refuses the write, and each problem names its place in the tree (`body[1].DO[0]
+.text_print`). `blockly_block_catalog` says what the blocks are, and `blockly_python` shows the Python the procedure
+runs as.
 
 ## The main program
 

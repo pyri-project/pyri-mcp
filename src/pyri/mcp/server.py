@@ -3,7 +3,7 @@
 import asyncio
 import functools
 import logging
-from typing import Annotated, Any, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -25,7 +25,11 @@ PyRI is a robot programming environment. Its programs are made of procedures, st
 - PyRI procedures (kind "pyri") are Python source that defines a function with the procedure's name. They run in the
   PyRI sandbox, which allows a restricted set of Python and the sandbox functions (see list_sandbox_functions);
   imports are not allowed. A procedure can call other procedures by name.
-- Blockly procedures (kind "blockly") are visual programs; this version can list them but not edit them.
+- Blockly procedures (kind "blockly") are visual programs, stored as Blockly JSON. read_procedure checks them out as
+  a YAML tree (<name>.blockly.yaml): a block is {type: {FIELD: value, INPUT: block, STATEMENTS: [blocks]}}, variables
+  by name, controls_if with branches [{if, do}] and else, lists_create_with with items. blockly_block_catalog lists
+  the blocks with their fields and inputs; write_procedure checks the tree with Blockly before saving it, and
+  blockly_python shows the Python it runs as.
 - User modules (list_user_modules) are single files of normal, unrestricted Python. They use
   `from pyri.user_module import sandbox_function, procedure` and import each other with
   `from pyri_user_modules import other`. A @sandbox_function function is called by procedures like the plugins'
@@ -331,17 +335,27 @@ def create_server(
         return await run(functools.partial(_sandbox_functions, query, full))
 
     @tool("read", checkout)
-    async def read_procedure(name: Name, overwrite_local: OverwriteLocal = False) -> dict:
-        """Check out a PyRI procedure to a local file, and return the file's path. Edit the file with your file tools,
-        then call write_procedure. If the procedure doesn't exist, a new one is started in the file. Reading again
-        refreshes the file from PyRI. Doesn't change anything in PyRI."""
-        return await run(procedures.read_procedure, name, overwrite_local)
+    async def read_procedure(
+        name: Name,
+        overwrite_local: OverwriteLocal = False,
+        kind: Annotated[
+            Optional[Literal["pyri", "blockly"]],
+            Field(description='For a new procedure: "pyri" (Python, the default) or "blockly"'),
+        ] = None,
+    ) -> dict:
+        """Check out a procedure to a local file, and return the file's path: <name>.py for a PyRI procedure, or
+        <name>.blockly.yaml (a tree of blocks) for a Blockly one. Edit the file with your file tools, then call
+        write_procedure. If the procedure doesn't exist, a new one (of kind, PyRI by default) is started in the file.
+        Reading again refreshes the file from PyRI. Doesn't change anything in PyRI."""
+        return await run(procedures.read_procedure, name, overwrite_local, kind)
 
     @tool("write", writes)
     async def write_procedure(name: Name, force: Force = False) -> dict:
-        """Save a checked-out procedure's file to PyRI, creating the procedure if it is new. The source must parse and
-        define a function with the procedure's name. Refused if the procedure changed in PyRI since it was checked out,
-        unless force=true. The checkout stays open. Returns the sandbox's diagnostics about this procedure."""
+        """Save a checked-out procedure's file to PyRI, creating the procedure if it is new. A PyRI procedure must
+        parse and define a function with the procedure's name; a Blockly procedure is checked with Blockly (unknown
+        blocks, fields, inputs or dropdown values, blocks in the wrong input: each named by its place in the tree),
+        and its warnings (such as empty inputs) are returned. Refused if the procedure changed in PyRI since it was
+        checked out, unless force=true. The checkout stays open. Returns the sandbox's diagnostics about it."""
         return await run(procedures.write_procedure, name, force)
 
     @tool("read", release)
@@ -349,6 +363,31 @@ def create_server(
         """Release a checked-out procedure: delete its local file. Doesn't change anything in PyRI. Refused if the file
         has changes not written to PyRI, unless discard=true."""
         return await run(procedures.release_procedure, name, discard)
+
+    @tool("read", reads)
+    async def blockly_python(
+        name: Name,
+        from_checkout: Annotated[
+            bool, Field(description="Compile the checked-out file, not the procedure stored in PyRI")
+        ] = False,
+    ) -> dict:
+        """The Python a Blockly procedure runs as in the sandbox (read-only: edit the blocks), with any problems and
+        warnings Blockly finds."""
+        return await run(procedures.blockly_python, name, from_checkout)
+
+    @tool("read", reads)
+    async def blockly_block_catalog(
+        query: Annotated[
+            Optional[str], Field(description="Words that must all appear in the block's type, text, doc or category")
+        ] = None,
+        category: Annotated[Optional[str], Field(description="Only this toolbox category, such as Robotics")] = None,
+        full: Annotated[bool, Field(description="Whole docs, field defaults and output checks")] = False,
+    ) -> list[dict]:
+        """The Blockly blocks a procedure can use, from the sandbox's Blockly: for each, its type, category, kind
+        (statement or value), text (how it reads), doc, fields (name, kind, dropdown options), inputs (name, value or
+        statement, accepted types) and, for a PyRI block, the sandbox function it calls. In the tree, a field is a
+        scalar, a value input a block and a statement input a list of blocks."""
+        return await run(procedures.blockly_block_catalog, query, category, full)
 
     def _delete_procedure(name, discard):
         ret = procedures.delete_procedure(name, discard)

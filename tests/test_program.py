@@ -276,6 +276,8 @@ def test_output_buffer_drops_old_entries():
 
 ALWAYS = {
     "list_procedures",
+    "blockly_python",
+    "blockly_block_catalog",
     "list_globals",
     "list_sandbox_functions",
     "list_user_modules",

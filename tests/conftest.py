@@ -176,6 +176,40 @@ class FakeSandbox:
             "run_number": 1,
         }
 
+    def compile_blockly(self, blockly_json):
+        """Problems for a block of type bad_block (named by its id), a warning for text_print with no TEXT"""
+        import json as _json
+
+        self._check()
+        self.compiled = _json.loads(blockly_json)
+        problems, warnings = [], []
+
+        def walk(v):
+            if isinstance(v, dict):
+                if v.get("type") == "bad_block":
+                    problems.append(f'block "{v["id"]}" (bad_block): there is no block type "bad_block"')
+                if v.get("type") == "text_print" and "TEXT" not in (v.get("inputs") or {}):
+                    warnings.append(f'block "{v["id"]}" (text_print): its input TEXT is empty')
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, list):
+                for x in v:
+                    walk(x)
+
+        walk(self.compiled)
+        return {"python": None if problems else "def p():\n    pass\n", "problems": problems, "warnings": warnings}
+
+    def blockly_block_catalog(self):
+        self._check()
+        return [
+            {"type": "text_print", "category": "Text", "output": False, "statement": True, "text": "print ?",
+             "tooltip": "Print text", "fields": [], "inputs": [{"name": "TEXT", "kind": "value"}]},
+            {"type": "robot_movej", "category": "Robotics", "output": False, "statement": True,
+             "text": "move to ? speed 100 wait", "doc": "Move the robot\n\nIn radians",
+             "fields": [{"name": "SPEED", "kind": "number", "default": 100}, {"name": "WAIT", "kind": "checkbox"}],
+             "inputs": [{"name": "JOINT_VECTOR", "kind": "value", "check": None}], "sandbox_function": "robot_movej"},
+        ]  # fmt: skip
+
     def stop_all(self):
         self._check()
         self.stopped = getattr(self, "stopped", 0) + 1

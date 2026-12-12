@@ -34,6 +34,8 @@ async def test_tools_and_annotations(server):
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert set(tools) == {
             "list_procedures",
+            "blockly_python",
+            "blockly_block_catalog",
             "list_globals",
             "list_sandbox_functions",
             "read_procedure",

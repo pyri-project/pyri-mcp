@@ -13,7 +13,11 @@ those services: what it changes, the PyRI WebUI and the other users see at once,
 - A PyRI procedure is Python source that defines a function named after the procedure. It runs in the sandbox:
   restricted Python, no imports, and the sandbox functions (list_sandbox_functions) for motion, I/O, vision and
   globals. A procedure can call other procedures by name, and proc_result_set("NAME") sets its result.
-- A Blockly procedure is a visual program, stored as Blockly JSON.
+- A Blockly procedure is a visual program. read_procedure checks it out as a YAML tree
+  (<name>.blockly.yaml): a block is {type: {FIELD: value, INPUT: block, STATEMENTS: [blocks]}}, a variable
+  field is the variable's name. blockly_block_catalog lists the blocks; blockly_python shows the Python it compiles
+  to. The write is checked by Blockly: problems name the block's place in the tree. A new one: read_procedure(name,
+  kind="blockly").
 - A user module is a file of normal Python (list_user_modules). Its @sandbox_function functions are called like the
   plugins' sandbox functions; its @procedure functions are procedures named module.function.
 - Edit by checkout: read_procedure (or read_user_module) writes a local file; edit it with your file tools; then
