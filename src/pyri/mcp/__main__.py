@@ -64,6 +64,7 @@ def main(argv=None):
     from mcp.server.stdio import stdio_server
 
     from .program import RRProgramMaster
+    from .resources import RRChangeSource
     from .sandbox import RRSandbox
     from .system import RRSystem
     from .server import create_server
@@ -81,6 +82,7 @@ def main(argv=None):
         RRSystem(connection),
         read_only=args.read_only,
         allow_run=args.allow_run,
+        changes=RRChangeSource(connection),
     )
 
     async def serve():

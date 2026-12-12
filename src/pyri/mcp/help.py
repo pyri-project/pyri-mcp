@@ -24,6 +24,8 @@ those services: what it changes, the PyRI WebUI and the other users see at once,
   write_procedure saves it. The write is refused if someone changed it in PyRI since the checkout: merge, or force.
   Release the checkout when done.
 - run_procedure runs one and returns what it printed, its result and the traceback of a failure.
+- Resources: pyri://procedures/<name>.py, pyri://procedures/<name>.blockly.yaml and pyri://globals/<name>.json, to read
+  and to subscribe to (they notify when they change in PyRI).
 
 ## The main program
 

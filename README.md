@@ -92,6 +92,19 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
 tags, bundles, configurations, devices, units and the safety rules.
 
+## Resources
+
+| Resource | |
+| --- | --- |
+| `pyri://procedures/<name>.py` | A PyRI procedure's source, as stored. |
+| `pyri://procedures/<name>.blockly.yaml` | A Blockly procedure, as the tree a checkout has. |
+| `pyri://globals/<name>.json` | A global's value in the current configuration, and its info, as `get_global` returns them. |
+
+A client can subscribe to them: `resources/subscribe` on the protocol versions before 2026-07-28, and
+`subscriptions/listen` after. The server follows the variable storage's changes (`getf_variable_changes`) from the
+first subscription, and sends an update for each resource that changed. A change of the current configuration, or
+changes it missed, update every resource.
+
 `filter` is a MongoDB-style query on each variable, evaluated by the PyRI variable storage, for example
 `{"tags": "kind:joint_pose"}`, `{"name": {"$in": ["a", "b"]}}` or `{"source.name": "camera1"}`. See the variable
 storage's `query_variables`.

@@ -6,12 +6,13 @@ import logging
 from typing import Annotated, Any, Literal, Optional, Union
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import sandbox_functions
 from .procedures import ProcedureError, Procedures
+from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 from .help import HELP, prompt_text
 from .program import MAIN_PROGRAM, MainProgram, ProgramCheckouts
 from .system import SystemTools
@@ -93,11 +94,13 @@ def create_server(
     system=None,
     read_only: bool = False,
     allow_run: bool = False,
+    changes=None,
 ) -> MCPServer:
     """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
     the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
     for the main program. system: a pyri.mcp.system.System, for global values, bundles, tags, configurations and
-    devices. Without them, those tools fail.
+    devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
+    the resources changed (without it, the resources can be read, not subscribed to).
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -144,7 +147,13 @@ def create_server(
             except (ProcedureError, StoreError) as e:
                 raise ToolError(str(e)) from e
 
-    mcp = MCPServer(name="pyri", title="PyRI", instructions=INSTRUCTIONS)
+    watcher = None
+    if changes is not None:
+        watcher = ResourceWatcher(changes, lambda: all_resource_uris(store))
+        mcp = MCPServer(name="pyri", title="PyRI", instructions=INSTRUCTIONS, subscriptions=make_watching_bus(watcher))
+    else:
+        mcp = MCPServer(name="pyri", title="PyRI", instructions=INSTRUCTIONS)
+    mcp.resource_watcher = watcher
 
     reads = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     checkout = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -638,6 +647,71 @@ def create_server(
         """How PyRI works and how to use these tools: procedures, the main program, globals, tags, bundles,
         configurations, devices, units and safety"""
         return HELP
+
+    # --- Resources: procedures and globals, to read and to subscribe to
+
+    async def resource(fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except (ProcedureError, StoreError) as e:
+            raise ResourceError(str(e)) from e
+
+    def procedure_source(name: str, blockly: bool) -> str:
+        from .blockly import find_stored, tree_text
+
+        value, info = find_stored(store, name)
+        if info is None:
+            raise ResourceError(f"There is no procedure named {name}")
+        is_blockly = "procedure:blockly" in info.tags
+        if is_blockly != blockly:
+            other = f"pyri://procedures/{name}." + ("blockly.yaml" if is_blockly else "py")
+            raise ResourceError(f"{name} is a {'Blockly' if is_blockly else 'PyRI'} procedure: read {other}")
+        if blockly:
+            try:
+                import json
+
+                return tree_text(json.loads(value))
+            except Exception as e:
+                raise ResourceError(f"{name} isn't a Blockly document this server can read: {e}") from e
+        return value
+
+    @mcp.resource("pyri://procedures/{name}.py", name="procedure", title="PyRI procedure", mime_type="text/x-python")
+    async def procedure_resource(name: str) -> str:
+        """A PyRI procedure's source, as it is stored. Edit it with read_procedure and write_procedure"""
+        return await resource(procedure_source, name, False)
+
+    @mcp.resource(
+        "pyri://procedures/{name}.blockly.yaml",
+        name="blockly-procedure",
+        title="Blockly procedure",
+        mime_type="application/yaml",
+    )
+    async def blockly_resource(name: str) -> str:
+        """A Blockly procedure, as the YAML tree read_procedure checks out"""
+        return await resource(procedure_source, name, True)
+
+    @mcp.resource("pyri://globals/{name}.json", name="global", title="Global variable", mime_type="application/json")
+    async def global_resource(name: str) -> str:
+        """A global variable's value (in the current configuration) and info, as get_global returns them"""
+        import json
+
+        return json.dumps(await resource(system_tools.get_global, name), indent=2)
+
+    if watcher is not None:
+        from mcp import types as mcp_types
+
+        async def on_subscribe(ctx, params):
+            watcher.subscribe(ctx.session, str(params.uri))
+            return mcp_types.EmptyResult()
+
+        async def on_unsubscribe(ctx, params):
+            watcher.unsubscribe(ctx.session, str(params.uri))
+            return mcp_types.EmptyResult()
+
+        mcp._lowlevel_server.add_request_handler("resources/subscribe", mcp_types.SubscribeRequestParams, on_subscribe)
+        mcp._lowlevel_server.add_request_handler(
+            "resources/unsubscribe", mcp_types.UnsubscribeRequestParams, on_unsubscribe
+        )
 
     @mcp.prompt(name="pyri", title="Work with PyRI")
     def pyri_prompt(task: Annotated[str, Field(description="What to do in PyRI")] = "") -> str:
