@@ -93,6 +93,38 @@ class FakeStore:
         del self.vars[(device, name)]
 
 
+class FakeRun:
+    """A sandbox run (pyri.mcp.sandbox.SandboxRun). result: its result once it ends. block: it runs until release is
+    set or it is aborted."""
+
+    def __init__(self, result=None, run_number=1, block=False):
+        import threading
+
+        self.run_number = run_number
+        self._result = dict(result or {"status": "success", "value": "SUCCESS", "printed": ["ran"], "error": None})
+        self.release = threading.Event()
+        self.aborted = threading.Event()
+        self.waits = []
+        if not block:
+            self.release.set()
+
+    def wait(self, timeout):
+        self.waits.append(timeout)
+        return self.release.wait(timeout)
+
+    def abort(self, timeout):
+        if not self.release.is_set():
+            self.aborted.set()
+            self._result = {"status": "stopped", "value": None, "printed": ["partial"], "error": "OperationAborted"}
+            self.release.set()
+        return True
+
+    def result(self):
+        if not self.release.is_set():
+            return {"status": "running", "value": None, "printed": ["partial"], "error": None}
+        return dict(self._result)
+
+
 class FakeSandbox:
     """The sandbox's lists, from the fake store: a user module "fails to load" if its source contains "BROKEN".
     Runs are recorded and answered from `runs`."""
@@ -102,6 +134,12 @@ class FakeSandbox:
         self.runs = []
         self.run_result = None
         self.available = True
+        # Runs wait until last_run.release is set (or they are aborted)
+        self.block_runs = False
+        self.last_run = None
+        # The sandbox's MCP subtools (getf_mcp_tools), and their results by name
+        self.sandbox_subtools = []
+        self.subtool_results = {}
         from pyri.mcp.sandbox import OutputBuffer
 
         self.output = OutputBuffer(lambda: None)
@@ -164,17 +202,22 @@ class FakeSandbox:
             if "BROKEN" in src
         ]
 
-    def run_procedure(self, name, params, timeout):
+    def start_procedure(self, name, params):
         self._check()
-        self.runs.append((name, list(params), timeout))
-        return self.run_result or {
-            "name": name,
-            "status": "success",
-            "result_code": "SUCCESS",
-            "printed": ["ran"],
-            "error": None,
-            "run_number": 1,
-        }
+        self.runs.append((name, list(params)))
+        self.last_run = FakeRun(self.run_result, run_number=len(self.runs), block=self.block_runs)
+        return self.last_run
+
+    def mcp_tools(self):
+        self._check()
+        return list(self.sandbox_subtools)
+
+    def start_mcp_tool(self, name, arguments):
+        self._check()
+        self.runs.append((name, dict(arguments)))
+        result = self.subtool_results.get(name, {"status": "success", "value": "null", "printed": [], "error": None})
+        self.last_run = FakeRun(result, run_number=len(self.runs), block=self.block_runs)
+        return self.last_run
 
     def compile_blockly(self, blockly_json):
         """Problems for a block of type bad_block (named by its id), a warning for text_print with no TEXT"""

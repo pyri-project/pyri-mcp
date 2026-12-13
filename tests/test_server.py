@@ -58,6 +58,7 @@ async def test_tools_and_annotations(server):
             "list_plugin_tools",
             "plugin_read",
             "plugin_action",
+            "get_plugin_action",
             "get_execution_state",
             "debug_procedure",
             "debug_continue",
@@ -154,17 +155,25 @@ async def test_run_procedure(server, sandbox):
         r = _result(await client.call_tool("run_procedure", {"name": "cell.go", "params": [3, 1.5, True, "x"]}))
         assert r["status"] == "success"
         assert r["printed"] == ["ran"]
-        assert sandbox.runs == [("cell.go", ["3", "1.5", "true", "x"], 60.0)]
+        assert sandbox.runs == [("cell.go", ["3", "1.5", "true", "x"])]
+        assert sandbox.last_run.waits == [60.0] and r["run_number"] == 1
 
         _result(await client.call_tool("run_procedure", {"name": "hello", "timeout": 1e6}))
-        assert sandbox.runs[-1] == ("hello", [], 3600.0)
+        assert sandbox.runs[-1] == ("hello", []) and sandbox.last_run.waits == [3600.0]
 
         r = await client.call_tool("run_procedure", {"name": "a.b.c"})
         assert r.is_error and "Invalid procedure name" in r.content[0].text
 
-        sandbox.run_result = {"name": "hello", "status": "failed", "result_code": None, "printed": [], "error": "boom"}
+        sandbox.run_result = {"status": "failed", "value": None, "printed": [], "error": "boom"}
         r = _result(await client.call_tool("run_procedure", {"name": "hello"}))
         assert r["status"] == "failed" and r["error"] == "boom"
+
+        # A timeout stops the run
+        sandbox.block_runs = True
+        r = _result(await client.call_tool("run_procedure", {"name": "hello", "timeout": 0.1}))
+        assert r["status"] == "timeout" and "didn't finish in 0.1 s and was stopped" in r["error"]
+        assert sandbox.last_run.aborted.is_set()
+        sandbox.block_runs = False
 
         sandbox.available = False
         r = await client.call_tool("run_procedure", {"name": "hello"})

@@ -1,34 +1,24 @@
-"""Plugin subtools (the pyri.plugins.mcp_tools plugin type): listing them, checking their arguments and running them.
+"""Subtools: listing them, checking their arguments and running them.
 
-Plugins such as pyri-robotics give subtools, named "<prefix>.<name>". The server lists them with list_plugin_tools and
-runs them with plugin_read and plugin_action, instead of adding each one to its tool list."""
+Plugins such as pyri-robotics give subtools (the pyri.plugins.mcp_tools plugin type), named "<prefix>.<name>", and user
+modules give subtools named "<module>.<name>" (@mcp_tool). The server lists them with list_plugin_tools and runs them
+with plugin_read and plugin_action, instead of adding each one to its tool list. Client subtools run in this process;
+the others run in the sandbox, which lists them."""
 
 import inspect
-import re
-from typing import Any, Callable, Dict, Iterable, List, Optional
-
-import pydantic
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pyri.plugins.mcp_tools import McpTool, McpToolContext
+from pyri.util import mcp_schema
+from pyri.util.mcp_schema import json_value  # noqa: F401  (re-exported)
+
+# How long plugin_read, plugin_action and get_plugin_action wait for a sandbox subtool before returning "running"
+DEFAULT_SUBTOOL_WAIT = 5.0
+MAX_SUBTOOL_WAIT = 30.0
 
 
 class SubtoolError(Exception):
     """A subtool that doesn't exist, isn't allowed, or was given bad arguments"""
-
-
-def json_value(value: Any) -> Any:
-    """value as data that can be written as JSON: numpy arrays and numbers become lists and numbers"""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, dict):
-        return {str(k): json_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [json_value(v) for v in value]
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
-        # numpy arrays and numpy scalars
-        return json_value(tolist())
-    raise TypeError(f"The subtool returned a {type(value).__name__}, which can't be written as JSON")
 
 
 def _summary(doc: str) -> str:
@@ -36,52 +26,75 @@ def _summary(doc: str) -> str:
 
 
 class Subtool:
-    """A plugin's subtool, with the schema of its arguments"""
+    """A subtool: a client subtool of a plugin installed here (function set), or a subtool the sandbox runs (a
+    plugin's or a user module's, from its getf_mcp_tools)"""
 
-    def __init__(self, name: str, tool: McpTool):
+    def __init__(
+        self,
+        name: str,
+        kind: str,
+        runs_in: str,
+        description: str,
+        input_schema: dict,
+        function: Optional[Callable] = None,
+        source: str = "plugin",
+        module: Optional[str] = None,
+    ):
         self.name = name
-        self.tool = tool
-        self.description = inspect.getdoc(tool.function) or ""
-        params = list(inspect.signature(tool.function).parameters.values())
-        if tool.runs_in == "client":
-            # The first argument is the McpToolContext
-            if not params:
-                raise ValueError(f"Subtool {name} runs in the client, so its first argument must be the context")
-            params = params[1:]
-        fields = {}
-        for p in params:
-            if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                raise ValueError(f"Subtool {name}: *args and **kwargs are not allowed ({p.name})")
-            annotation = Any if p.annotation is inspect.Parameter.empty else p.annotation
-            default = ... if p.default is inspect.Parameter.empty else p.default
-            fields[p.name] = (annotation, default)
-        self.parameter_names = list(fields)
-        self.model = pydantic.create_model(
-            re.sub(r"\W", "_", name), __config__=pydantic.ConfigDict(extra="forbid"), **fields
+        self.kind = kind
+        self.runs_in = runs_in
+        self.description = description
+        self.input_schema = input_schema
+        self.function = function
+        self.source = source
+        self.module = module
+
+    @classmethod
+    def from_plugin(cls, name: str, tool: McpTool) -> "Subtool":
+        """A client subtool of a plugin installed with pyri-mcp. Its first argument is the McpToolContext."""
+        mcp_schema.check_function(tool.function, skip_first=True)
+        return cls(
+            name,
+            tool.kind,
+            "client",
+            inspect.getdoc(tool.function) or "",
+            mcp_schema.function_schema(tool.function, skip_first=True),
+            function=tool.function,
         )
-        schema = self.model.model_json_schema()
-        schema.pop("title", None)
-        for prop in schema.get("properties", {}).values():
-            prop.pop("title", None)
-        self.input_schema = schema
+
+    @classmethod
+    def from_sandbox(cls, entry: dict) -> "Subtool":
+        return cls(
+            entry["name"],
+            entry["kind"],
+            "sandbox",
+            entry.get("description") or "",
+            entry.get("input_schema") or {"type": "object"},
+            source=entry.get("source") or "plugin",
+            module=entry.get("module"),
+        )
 
     @property
     def plugin(self) -> str:
+        """The first part of the name: the plugin's prefix or the user module"""
         return self.name.split(".", 1)[0]
 
     def bind(self, arguments: Optional[dict]) -> Dict[str, Any]:
-        """The arguments, checked and converted to the function's types. Raises SubtoolError."""
+        """The arguments, checked and converted to the function's types. Raises SubtoolError. The sandbox checks its
+        subtools' arguments itself."""
+        if self.function is None:
+            if arguments is not None and not isinstance(arguments, dict):
+                raise SubtoolError(f"Bad arguments for {self.name}: they must be an object")
+            return dict(arguments or {})
         try:
-            m = self.model.model_validate(arguments or {})
-        except pydantic.ValidationError as e:
-            errors = "; ".join(
-                f"{'.'.join(str(x) for x in err['loc']) or '(arguments)'}: {err['msg']}" for err in e.errors()
-            )
-            raise SubtoolError(f"Bad arguments for {self.name}: {errors}") from e
-        return {k: getattr(m, k) for k in self.parameter_names}
+            return mcp_schema.bind_arguments(self.function, arguments, skip_first=True)
+        except mcp_schema.ArgumentError as e:
+            raise SubtoolError(f"Bad arguments for {self.name}: {e}") from e
 
     def entry(self, full: bool = True) -> dict:
-        ret = {"name": self.name, "kind": self.tool.kind, "runs_in": self.tool.runs_in}
+        ret = {"name": self.name, "kind": self.kind, "runs_in": self.runs_in}
+        if self.source == "user_module":
+            ret["user_module"] = self.module
         if full:
             ret["description"] = self.description
             ret["input_schema"] = self.input_schema
@@ -91,11 +104,14 @@ class Subtool:
 
 
 class PluginTools:
-    """The installed plugins' subtools, as the server's flags allow them.
+    """The subtools, as the server's flags allow them: the client subtools of the plugins installed here, and the
+    subtools the sandbox runs, which it lists (asked each time, so a user module's new subtools appear at once).
 
-    tools: by full name, from get_all_mcp_tools(). context: the McpToolContext given to client subtools.
-    allowed_kinds: the kinds the server's flags allow. check_program_stopped(what): raises if the main program is
-    running, else returns an optional warning (for run and write subtools)."""
+    tools: the installed plugins' subtools by full name, from get_all_mcp_tools(); only the client ones are used.
+    context: the McpToolContext given to client subtools. allowed_kinds: the kinds the server's flags allow.
+    check_program_stopped(what): raises if the main program is running, else returns an optional warning (for run and
+    write subtools). sandbox_tools(): the sandbox's getf_mcp_tools() entries; it raises if the sandbox can't be
+    reached."""
 
     def __init__(
         self,
@@ -103,25 +119,50 @@ class PluginTools:
         context: Optional[McpToolContext],
         allowed_kinds: Iterable[str],
         check_program_stopped: Optional[Callable[[str], Optional[str]]] = None,
+        sandbox_tools: Optional[Callable[[], List[dict]]] = None,
     ):
         self._context = context
         self._allowed = frozenset(allowed_kinds)
         self._check_program_stopped = check_program_stopped
+        self._sandbox_tools = sandbox_tools
         self.subtools: Dict[str, Subtool] = {}
         # Subtools that couldn't be loaded, by name: why
         self.errors: Dict[str, str] = {}
         for name, tool in sorted(tools.items()):
+            if tool.runs_in != "client":
+                # The sandbox lists the subtools it runs, its plugins' and the user modules'
+                continue
             try:
-                self.subtools[name] = Subtool(name, tool)
+                self.subtools[name] = Subtool.from_plugin(name, tool)
             except Exception as e:
                 self.errors[name] = str(e)
 
-    def list(self, plugin: Optional[str] = None, query: Optional[str] = None, full: bool = True) -> List[dict]:
-        """The allowed subtools, of one plugin (its prefix) or all, whose name or description has every word of query"""
+    def _all(self) -> Tuple[Dict[str, Subtool], Optional[str]]:
+        """The client subtools and the sandbox's, and why the sandbox's couldn't be listed (or None)"""
+        ret = dict(self.subtools)
+        if self._sandbox_tools is None:
+            return ret, None
+        try:
+            entries = self._sandbox_tools()
+        except Exception as e:
+            return ret, f"The sandbox's subtools can't be listed: {getattr(e, 'message', None) or e}"
+        for e in entries:
+            name = e.get("name")
+            if name and name not in ret:
+                try:
+                    ret[name] = Subtool.from_sandbox(e)
+                except Exception as ex:
+                    self.errors[name] = str(ex)
+        return ret, None
+
+    def list(self, plugin: Optional[str] = None, query: Optional[str] = None, full: bool = True) -> dict:
+        """{tools: the allowed subtools, of one plugin or user module (the first part of their names) or all, whose
+        name or description has every word of query; sandbox_error: why the sandbox's subtools are missing}"""
         words = (query or "").lower().split()
+        subtools, error = self._all()
         ret = []
-        for s in self.subtools.values():
-            if s.tool.kind not in self._allowed:
+        for s in sorted(subtools.values(), key=lambda s: s.name):
+            if s.kind not in self._allowed:
                 continue
             if plugin and s.plugin != plugin:
                 continue
@@ -129,32 +170,42 @@ class PluginTools:
             if not all(w in text for w in words):
                 continue
             ret.append(s.entry(full))
-        return ret
+        out = {"tools": ret}
+        if error:
+            out["sandbox_error"] = error
+        return out
 
     def get(self, name: str, kinds: Iterable[str]) -> Subtool:
         s = self.subtools.get(name)
+        error = None
+        if s is None:
+            subtools, error = self._all()
+            s = subtools.get(name)
         if s is None:
             if name in self.errors:
                 raise SubtoolError(f"Subtool {name} could not be loaded: {self.errors[name]}")
-            known = ", ".join(self.list_names()) or "none are installed"
-            raise SubtoolError(f"There is no subtool {name}. Subtools: {known}. See list_plugin_tools.")
+            msg = f"There is no subtool {name}. See list_plugin_tools."
+            if error:
+                msg += f" {error}."
+            raise SubtoolError(msg)
         kinds = frozenset(kinds)
-        if s.tool.kind not in kinds:
+        if s.kind not in kinds:
             if kinds == {"read"}:
-                raise SubtoolError(f"{name} is a {s.tool.kind} subtool: call it with plugin_action, not plugin_read")
+                raise SubtoolError(f"{name} is a {s.kind} subtool: call it with plugin_action, not plugin_read")
             raise SubtoolError(f"{name} is a read subtool: call it with plugin_read, not plugin_action")
-        if s.tool.kind not in self._allowed:
-            raise SubtoolError(f"{name} is a {s.tool.kind} subtool, which this server's flags don't allow")
+        if s.kind not in self._allowed:
+            raise SubtoolError(f"{name} is a {s.kind} subtool, which this server's flags don't allow")
         return s
-
-    def list_names(self) -> List[str]:
-        return [s.name for s in self.subtools.values() if s.tool.kind in self._allowed]
 
     def run_client(self, s: Subtool, arguments: Dict[str, Any]) -> Any:
         """Run a client subtool (in this thread) and return its result as JSON data"""
         if self._context is None:
             raise SubtoolError("pyri-mcp has no connection to PyRI for plugin subtools")
-        return json_value(s.tool.function(self._context, **arguments))
+        result = s.function(self._context, **arguments)
+        try:
+            return json_value(result)
+        except TypeError as e:
+            raise TypeError(f"The subtool returned a value that can't be written as JSON: {e}") from None
 
     def prepare(self, name: str, arguments: Optional[dict], kinds: Iterable[str]):
         """The subtool, its checked arguments, and a warning (or None), before running it. Raises SubtoolError, or the
@@ -162,8 +213,8 @@ class PluginTools:
         s = self.get(name, kinds)
         args = s.bind(arguments)
         warning = None
-        if s.tool.kind in ("run", "write") and self._check_program_stopped is not None:
-            warning = self._check_program_stopped(f"{name} is a {s.tool.kind} subtool")
+        if s.kind in ("run", "write") and self._check_program_stopped is not None:
+            warning = self._check_program_stopped(f"{name} is a {s.kind} subtool")
         return s, args, warning
 
 

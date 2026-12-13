@@ -1,5 +1,6 @@
 """Plugin subtools: list_plugin_tools, plugin_read and plugin_action"""
 
+import asyncio
 import json
 from typing import List, Optional
 
@@ -71,22 +72,22 @@ TOOLS = {
 
 
 def test_subtool_schema_and_bind():
-    s = Subtool("robotics.jog_to", TOOLS["robotics.jog_to"])
+    s = Subtool.from_plugin("robotics.jog_to", TOOLS["robotics.jog_to"])
     assert s.input_schema["required"] == ["joint_position"]
     assert s.input_schema["properties"]["joint_position"] == {"type": "array", "items": {"type": "number"}}
     assert s.input_schema["additionalProperties"] is False
-    assert s.bind({"joint_position": [1, 2]}) == {"joint_position": [1.0, 2.0], "speed": 10.0}
-    with pytest.raises(SubtoolError, match="joint_position: Field required"):
+    assert s.bind({"joint_position": [1, 2]}) == {"joint_position": [1.0, 2.0]}
+    with pytest.raises(SubtoolError, match="joint_position: required"):
         s.bind({})
-    with pytest.raises(SubtoolError, match="extra: Extra inputs are not permitted"):
+    with pytest.raises(SubtoolError, match="unknown arguments extra"):
         s.bind({"joint_position": [1], "extra": 1})
-    with pytest.raises(SubtoolError, match="speed: Input should be a valid number"):
+    with pytest.raises(SubtoolError, match="speed: must be a number, not a string"):
         s.bind({"joint_position": [1], "speed": "fast"})
-    # A sandbox subtool has no context argument
-    assert list(Subtool("robotics.move", TOOLS["robotics.move"]).input_schema["properties"]) == [
-        "joint_position",
-        "speed",
-    ]
+    # The sandbox checks its subtools' arguments
+    s = Subtool.from_sandbox({"name": "cell.count", "kind": "read", "input_schema": {"type": "object"}})
+    assert s.runs_in == "sandbox" and s.bind({"x": 1}) == {"x": 1}
+    with pytest.raises(SubtoolError, match="must be an object"):
+        s.bind([1])
 
 
 def test_bad_subtools_are_reported():
@@ -105,7 +106,7 @@ def test_bad_subtools_are_reported():
         {"read"},
     )
     assert p.subtools == {}
-    assert "first argument must be the context" in p.errors["a.no_context"]
+    assert "first parameter must be the context" in p.errors["a.no_context"]
     with pytest.raises(SubtoolError, match="could not be loaded: .*args and"):
         p.get("a.var_args", ["read"])
 
@@ -125,13 +126,41 @@ def _server(store, tmp_path, ctx, **kw):
     return create_server(store, tmp_path / "c", plugin_tools=TOOLS, plugin_context=ctx, **kw)
 
 
+SANDBOX_SUBTOOLS = [
+    {
+        "name": "robotics.move_joints",
+        "kind": "run",
+        "description": "Move the robot",
+        "input_schema": {"type": "object", "properties": {"joints": {"type": "array"}}},
+        "source": "plugin",
+        "module": None,
+    },
+    {
+        "name": "cell.count",
+        "kind": "read",
+        "description": "Count the parts",
+        "input_schema": {"type": "object", "properties": {}},
+        "source": "user_module",
+        "module": "cell",
+    },
+    # A client subtool of the same name wins
+    {"name": "robotics.get_state", "kind": "run", "description": "", "input_schema": {}, "source": "plugin"},
+]
+
+
+@pytest.fixture
+def sb_server(store, sandbox, tmp_path, ctx):
+    sandbox.sandbox_subtools = list(SANDBOX_SUBTOOLS)
+    return create_server(store, tmp_path / "c", sandbox, plugin_tools=TOOLS, plugin_context=ctx)
+
+
 async def test_list_plugin_tools(store, tmp_path, ctx):
     async with Client(_server(store, tmp_path, ctx)) as client:
         tools = _result(await client.call_tool("list_plugin_tools", {}))["tools"]
+        # robotics.move runs in the sandbox, which lists the subtools it runs (here, there is no sandbox)
         assert [t["name"] for t in tools] == [
             "robotics.get_state",
             "robotics.jog_to",
-            "robotics.move",
             "robotics.stop",
             "vision.save",
         ]
@@ -156,7 +185,7 @@ async def test_plugin_read(store, tmp_path, ctx):
         e = _error(await client.call_tool("plugin_read", {"tool": "robotics.jog_to", "arguments": {}}))
         assert "call it with plugin_action" in e
         e = _error(await client.call_tool("plugin_read", {"tool": "robotics.nope"}))
-        assert "There is no subtool robotics.nope" in e and "robotics.get_state" in e
+        assert "There is no subtool robotics.nope" in e
 
 
 async def test_plugin_action(store, tmp_path, ctx):
@@ -171,12 +200,7 @@ async def test_plugin_action(store, tmp_path, ctx):
         e = _error(await client.call_tool("plugin_action", {"tool": "robotics.get_state"}))
         assert "call it with plugin_read" in e
         e = _error(await client.call_tool("plugin_action", {"tool": "robotics.jog_to", "arguments": {}}))
-        assert "Bad arguments for robotics.jog_to: joint_position: Field required" in e
-        # Sandbox subtools come later
-        e = _error(
-            await client.call_tool("plugin_action", {"tool": "robotics.move", "arguments": {"joint_position": [0]}})
-        )
-        assert "runs in the sandbox" in e
+        assert "Bad arguments for robotics.jog_to: joint_position: required" in e
 
 
 async def test_plugin_action_refused_while_program_runs(store, system, program_master, tmp_path, ctx):
@@ -209,7 +233,7 @@ async def test_flags_filter_subtools(store, tmp_path, ctx):
         }
     async with Client(_server(store, tmp_path, ctx, read_only=True, allow_run=True)) as client:
         names = [t["name"] for t in _result(await client.call_tool("list_plugin_tools", {}))["tools"]]
-        assert names == ["robotics.get_state", "robotics.jog_to", "robotics.move", "robotics.stop"]
+        assert names == ["robotics.get_state", "robotics.jog_to", "robotics.stop"]
 
 
 async def test_tool_annotations(store, tmp_path, ctx):
@@ -218,3 +242,115 @@ async def test_tool_annotations(store, tmp_path, ctx):
         assert tools["plugin_read"].annotations.read_only_hint is True
         assert tools["plugin_action"].annotations.destructive_hint is True
         assert tools["list_plugin_tools"].annotations.read_only_hint is True
+
+
+async def test_sandbox_subtools_listed(sb_server, sandbox):
+    async with Client(sb_server) as client:
+        tools = {t["name"]: t for t in _result(await client.call_tool("list_plugin_tools", {}))["tools"]}
+        assert tools["robotics.move_joints"]["runs_in"] == "sandbox"
+        assert tools["cell.count"]["user_module"] == "cell" and tools["cell.count"]["kind"] == "read"
+        assert tools["robotics.get_state"]["runs_in"] == "client"
+        r = _result(await client.call_tool("list_plugin_tools", {"plugin": "cell", "full": False}))
+        assert r == {
+            "tools": [
+                {
+                    "name": "cell.count",
+                    "kind": "read",
+                    "runs_in": "sandbox",
+                    "user_module": "cell",
+                    "summary": "Count the parts",
+                }
+            ]
+        }
+        # Without the sandbox, the client subtools are still listed
+        sandbox.available = False
+        r = _result(await client.call_tool("list_plugin_tools", {}))
+        assert "robotics.move_joints" not in [t["name"] for t in r["tools"]]
+        assert "can't be listed" in r["sandbox_error"]
+        e = _error(await client.call_tool("plugin_read", {"tool": "cell.count"}))
+        assert "There is no subtool cell.count" in e and "can't be listed" in e
+
+
+async def test_sandbox_subtool_runs(sb_server, sandbox):
+    sandbox.subtool_results["cell.count"] = {"status": "success", "value": "7", "printed": ["counted"], "error": None}
+    sandbox.subtool_results["robotics.move_joints"] = {
+        "status": "failed",
+        "value": None,
+        "printed": ["moving"],
+        "error": "Traceback ...\nInverseKinematicsError: no solution",
+    }
+    async with Client(sb_server) as client:
+        r = _result(await client.call_tool("plugin_read", {"tool": "cell.count"}))
+        assert r == {"tool": "cell.count", "status": "success", "result": 7, "run_number": 1, "printed": ["counted"]}
+        assert sandbox.runs == [("cell.count", {})]
+        assert sandbox.last_run.waits == [5.0]
+        e = _error(
+            await client.call_tool("plugin_action", {"tool": "robotics.move_joints", "arguments": {"joints": [1]}})
+        )
+        assert "robotics.move_joints failed (run 2): Traceback" in e and "no solution" in e and "moving" in e
+        assert sandbox.runs[-1] == ("robotics.move_joints", {"joints": [1]})
+        e = _error(await client.call_tool("plugin_action", {"tool": "cell.count"}))
+        assert "call it with plugin_read" in e
+
+
+async def test_sandbox_subtool_still_running(sb_server, sandbox):
+    sandbox.block_runs = True
+    async with Client(sb_server) as client:
+        r = _result(await client.call_tool("plugin_action", {"tool": "robotics.move_joints", "wait": 0.1}))
+        assert r["status"] == "running" and r["run_number"] == 1 and r["printed"] == ["partial"]
+        run = sandbox.last_run
+        r = _result(await client.call_tool("get_plugin_action", {"run_number": 1, "wait": 0.1}))
+        assert r["status"] == "running"
+        # The wait is capped
+        _result(await client.call_tool("get_plugin_action", {"run_number": 1, "wait": 0}))
+        run._result = {"status": "success", "value": '{"joint_position_deg": [1]}', "printed": [], "error": None}
+        run.release.set()
+        r = _result(await client.call_tool("get_plugin_action", {"run_number": 1, "wait": 100}))
+        assert r == {
+            "tool": "robotics.move_joints",
+            "status": "success",
+            "result": {"joint_position_deg": [1]},
+            "run_number": 1,
+        }
+        assert run.waits == [0.1, 0.1, 0.0, 30.0]
+        # Reported: it is gone
+        e = _error(await client.call_tool("get_plugin_action", {"run_number": 1}))
+        assert "No subtool run 1" in e
+
+
+async def test_cancel_aborts_the_run(sb_server, sandbox):
+    sandbox.block_runs = True
+    async with Client(sb_server) as client:
+        call = asyncio.ensure_future(client.call_tool("plugin_action", {"tool": "robotics.move_joints", "wait": 30}))
+        for _ in range(100):
+            if sandbox.last_run is not None:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        run = sandbox.last_run
+        for _ in range(100):
+            if run.aborted.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert run.aborted.is_set()
+
+        # run_procedure too
+        sandbox.last_run = None
+        call = asyncio.ensure_future(client.call_tool("run_procedure", {"name": "hello"}))
+        for _ in range(100):
+            if sandbox.last_run is not None:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        run = sandbox.last_run
+        for _ in range(100):
+            if run.aborted.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert run.aborted.is_set()

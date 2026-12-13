@@ -69,9 +69,10 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `check_service_url(url)` | Connect to the service at a URL and describe it, without adding it. |
 | `add_device(nickname, device? \| node + service_name? \| url?, associated_devices?, replace?)` | Add a device to the current configuration: a detected device, a detected service, or a URL. Refused while the main program runs. |
 | `remove_device(nickname, force?)` | Remove a device from the current configuration. Refused while the main program runs, and for PyRI's own (quiet) services unless `force`. |
-| `list_plugin_tools(plugin?, query?, full?)` | The subtools PyRI's plugins add (such as `robotics.get_robot_state`), with their kind (read, run, write or stop), where they run (`client`: in this server; `sandbox`: in the PyRI sandbox) and argument schema. The flags hide the subtools they don't allow. |
-| `plugin_read(tool, arguments?)` | Run a read subtool and return its result. |
-| `plugin_action(tool, arguments?)` | Run a run, write or stop subtool. Run and write subtools are refused while the main program runs; stop subtools always work. |
+| `list_plugin_tools(plugin?, query?, full?)` | The subtools PyRI's plugins and user modules add (such as `robotics.get_robot_state`), with their kind (read, run, write or stop), where they run (`client`: in this server; `sandbox`: in the PyRI sandbox) and argument schema. The flags hide the subtools they don't allow. |
+| `plugin_read(tool, arguments?, wait?)` | Run a read subtool and return its result. A sandbox subtool can't move hardware. |
+| `plugin_action(tool, arguments?, wait?)` | Run a run, write or stop subtool. Run and write subtools are refused while the main program runs; stop subtools always work. A sandbox subtool still running after `wait` seconds (default 5, at most 30) returns its run number. |
+| `get_plugin_action(run_number, wait?)` | Follow a sandbox subtool that was still running: its result, or that it still runs. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
 | `read_procedure(name, kind?)` | Check out a procedure: a PyRI one to `<checkout-dir>/<name>.py`, a Blockly one to `<checkout-dir>/<name>.blockly.yaml` (see [Blockly procedures](#blockly-procedures)). A name that doesn't exist yet gives a new procedure of `kind` (`pyri` by default, or `blockly`). |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. A Blockly procedure is checked with Blockly first: problems refuse the write, warnings are returned. |
@@ -102,9 +103,22 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `get_frame_variables(frame?, path?)` | The variables of a frame of the paused procedure, and the items or attributes of an expandable one. |
 
 Plugins add subtools through the `pyri.plugins.mcp_tools` entry point group (see `pyri.plugins.mcp_tools` in
-pyri-common). The server lists and runs them through `list_plugin_tools`, `plugin_read` and `plugin_action` instead of
-adding them to the tool list, so the client's tool list doesn't grow with each plugin. Their arguments are checked
-against a schema made from the function's type hints. pyri-robotics gives `robotics.get_robot_state`.
+pyri-common), and user modules with `@mcp_tool` (see pyri-core's `doc/user_modules.md`). The server lists and runs
+them through `list_plugin_tools`, `plugin_read` and `plugin_action` instead of adding them to the tool list, so the
+client's tool list doesn't grow with each plugin. Their arguments are checked against a schema made from the
+function's type hints (`pyri.util.mcp_schema`).
+
+- **Client subtools** run in this server. Only these need their plugin installed where pyri-mcp runs.
+- **Sandbox subtools** (the user modules' and the plugins' robot motions) run in the PyRI sandbox, as a run of their
+  own named `mcp:<tool>`, like a procedure: with a run number and output, stopped by `stop_all` and the WebUI's stop.
+  The sandbox lists them, so a user module's new subtools appear at once. Read subtools run with physical actions
+  refused: a function marked `@physical_action` (such as `robot_movej`) raises.
+
+pyri-robotics gives `robotics.get_robot_state` (client, read) and `robotics.move_joints`, `robotics.move_linear` and
+`robotics.gripper` (sandbox, run).
+
+When the client cancels a call that runs something in the sandbox (`run_procedure`, `plugin_action`,
+`plugin_read`, `get_plugin_action`), the run is aborted, so the robot stops.
 
 The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
 tags, bundles, configurations, devices, units and the safety rules.

@@ -308,6 +308,7 @@ ALWAYS = {
     "list_plugin_tools",
     "plugin_read",
     "plugin_action",
+    "get_plugin_action",
 }
 RUN = {
     "run_procedure",
