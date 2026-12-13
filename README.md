@@ -129,6 +129,11 @@ pyri-robotics gives:
   panel makes them, at most at `--max-jog-speed`;
 - `robotics.stop_jog` (client, stop).
 
+pyri-vision gives `vision.view_camera` and `vision.view_image` (client, read: a camera's frame or a stored image, as an
+image the client sees, scaled down to `max_size`) and `vision.capture_image` (client, write: a capture saved to a
+global, with the system state). A client subtool's result can hold images (`McpImage`): they are sent as image content
+after the JSON, which has `{"image": n}` in their place.
+
 When the client cancels a call that runs or moves something (`run_procedure`, `plugin_action`, `plugin_read`,
 `get_plugin_action`), the run or jog is stopped, so the robot stops.
 

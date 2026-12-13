@@ -86,6 +86,9 @@ robotics.jog_to_joints and robotics.jog_joint jog the robot, as the WebUI's jog 
 get_plugin_action. robotics.stop_jog, stop_all and cancelling the call stop it. A jog is refused while a procedure
 runs, and procedures and other moves are refused while it moves.
 
+vision.view_camera shows what a camera sees, and vision.view_image a stored image, as images you can look at.
+vision.capture_image saves a capture to a global (with the system state, for calibrations).
+
 ## Units
 
 Angles are in radians and lengths in meters, in procedures, globals and sandbox functions, unless a function's doc
