@@ -12,6 +12,7 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .debug import DEFAULT_WAIT, DebugTools
+from .plugin_tools import PluginTools, SubtoolError
 from .procedures import ProcedureError, Procedures
 from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 from .help import HELP, prompt_text
@@ -101,13 +102,16 @@ def create_server(
     allow_run: bool = False,
     changes=None,
     debugger=None,
+    plugin_tools=None,
+    plugin_context=None,
 ) -> MCPServer:
     """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
     the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
     for the main program. system: a pyri.mcp.system.System, for global values, bundles, tags, configurations and
     devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
     the resources changed (without it, the resources can be read, not subscribed to). debugger: a
-    pyri.mcp.debug.Debugger, for the debugging tools.
+    pyri.mcp.debug.Debugger, for the debugging tools. plugin_tools: the plugins' subtools by full name (default: the
+    installed plugins', from pyri.plugins.mcp_tools). plugin_context: the McpToolContext of client subtools.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -122,6 +126,16 @@ def create_server(
         )
     system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
     debug_tools = DebugTools(store, debugger)
+    if plugin_tools is None:
+        from pyri.plugins.mcp_tools import get_all_mcp_tools
+
+        plugin_tools = get_all_mcp_tools()
+    allowed_kinds = {"read", "stop"}
+    if allow_run or not read_only:
+        allowed_kinds.add("run")
+    if not read_only:
+        allowed_kinds.add("write")
+    subtools = PluginTools(plugin_tools, plugin_context, allowed_kinds, system_tools.check_program_stopped)
     lock = asyncio.Lock()
 
     def tool(kind, annotations):
@@ -392,6 +406,66 @@ def create_server(
         """Remove a device from the active devices of the current configuration. The procedures that use it fail
         until it is added again: ask the user first. Refused while the main program runs."""
         return await run(system_tools.remove_device, nickname, force)
+
+    async def run_client_subtool(name, arguments, kinds):
+        """Check and run a client subtool in a thread, not waiting for the other tools (a read must work while a
+        procedure runs, and stop subtools must always work)"""
+        try:
+            s, args, warning = await asyncio.to_thread(subtools.prepare, name, arguments, kinds)
+        except (SubtoolError, StoreError) as e:
+            raise ToolError(str(e)) from e
+        if s.tool.runs_in != "client":
+            raise ToolError(f"{name} runs in the sandbox, which this version of pyri-mcp can't run yet")
+        try:
+            result = await asyncio.to_thread(subtools.run_client, s, args)
+        except SubtoolError as e:
+            raise ToolError(str(e)) from e
+        except Exception as e:
+            message = getattr(e, "message", None) or str(e)
+            raise ToolError(f"{name} failed: {type(e).__name__}: {message}") from e
+        ret = {"tool": name, "result": result}
+        if warning:
+            ret["warning"] = warning
+        return ret
+
+    @tool("read", reads)
+    async def list_plugin_tools(
+        plugin: Annotated[
+            Optional[str], Field(description="Only this plugin's subtools, by the first part of their names")
+        ] = None,
+        query: Annotated[
+            Optional[str],
+            Field(description="Words that must all appear in the subtool's name or description (case ignored)"),
+        ] = None,
+        full: Annotated[bool, Field(description="Give each subtool's description and argument schema")] = True,
+    ) -> dict:
+        """List the subtools that PyRI's plugins add, such as robotics.get_robot_state: their kind (read, run, write or
+        stop), where they run (client: in this server; sandbox: in the PyRI sandbox, like a procedure), description
+        and argument schema. Run read subtools with plugin_read, the others with plugin_action."""
+        return {"tools": subtools.list(plugin, query, full)}
+
+    @tool("read", observes)
+    async def plugin_read(
+        tool: Annotated[str, Field(description="The subtool's full name, such as robotics.get_robot_state")],
+        arguments: Annotated[
+            Optional[dict[str, Any]], Field(description="The subtool's arguments, as its input_schema says")
+        ] = None,
+    ) -> dict:
+        """Run a read subtool of a PyRI plugin (see list_plugin_tools). It doesn't change anything. Returns its
+        result."""
+        return await run_client_subtool(tool, arguments, ("read",))
+
+    @tool("stop", moves)
+    async def plugin_action(
+        tool: Annotated[str, Field(description="The subtool's full name, such as robotics.move_joints")],
+        arguments: Annotated[
+            Optional[dict[str, Any]], Field(description="The subtool's arguments, as its input_schema says")
+        ] = None,
+    ) -> dict:
+        """Run a run, write or stop subtool of a PyRI plugin (see list_plugin_tools). Run subtools can move hardware:
+        ask the user first. Run and write subtools are refused while the main program runs; the server's flags may
+        refuse them too. Stop subtools always work. Returns the subtool's result."""
+        return await run_client_subtool(tool, arguments, ("run", "write", "stop"))
 
     def _sandbox_functions(query, full):
         functions = None

@@ -519,7 +519,7 @@ class SystemTools:
 
     def set_current_configuration(self, name: str) -> dict:
         system = self._need()
-        warning = self._check_program_stopped("Switching the configuration switches the active devices")
+        warning = self.check_program_stopped("Switching the configuration switches the active devices")
         system.set_current_configuration(name)
         ret = {"current_configuration": name}
         if warning:
@@ -572,7 +572,7 @@ class SystemTools:
     def check_service_url(self, url: str) -> dict:
         return self._need().check_service_url(url)
 
-    def _check_program_stopped(self, what: str) -> Optional[str]:
+    def check_program_stopped(self, what: str) -> Optional[str]:
         """A warning if the program master can't be reached; raises if the main program runs"""
         if self.program_state is None:
             return None
@@ -616,7 +616,7 @@ class SystemTools:
             )
         if replace and nickname not in active:
             raise StoreError(f"There is no device named {nickname} to replace")
-        warning = self._check_program_stopped("Adding or replacing a device changes what its procedures use")
+        warning = self.check_program_stopped("Adding or replacing a device changes what its procedures use")
         system.add_device(nickname, device, node, service_name, url, list(associated_devices or []), replace)
         ret = {
             "nickname": nickname,
@@ -639,7 +639,7 @@ class SystemTools:
                 f"{nickname} is quiet: one of PyRI's own services, which PyRI needs. Remove it only if you're sure, "
                 "with force"
             )
-        warning = self._check_program_stopped("Removing a device breaks the procedures that use it")
+        warning = self.check_program_stopped("Removing a device breaks the procedures that use it")
         system.remove_device(nickname)
         ret = {"nickname": nickname, "removed": True}
         if warning:

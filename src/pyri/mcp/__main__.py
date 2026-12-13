@@ -64,6 +64,7 @@ def main(argv=None):
     from mcp.server.stdio import stdio_server
 
     from .debug import RRDebugger
+    from .plugin_tools import ConnectionContext
     from .program import RRProgramMaster
     from .resources import RRChangeSource
     from .sandbox import RRSandbox
@@ -85,6 +86,7 @@ def main(argv=None):
         allow_run=args.allow_run,
         changes=RRChangeSource(connection),
         debugger=RRDebugger(connection),
+        plugin_context=ConnectionContext(connection),
     )
 
     async def serve():

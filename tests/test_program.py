@@ -305,6 +305,9 @@ ALWAYS = {
     "get_frame_variables",
     "debug_pause",
     "clear_breakpoints",
+    "list_plugin_tools",
+    "plugin_read",
+    "plugin_action",
 }
 RUN = {
     "run_procedure",
