@@ -141,6 +141,8 @@ async def test_list_sandbox_functions_from_sandbox(server, sandbox):
     async with Client(server) as client:
         fs = _result(await client.call_tool("list_sandbox_functions", {"query": "helper"}))
         assert fs == [{"name": "um_helper", "signature": "um_helper(x)", "summary": "A user module helper"}]
+        fs = _result(await client.call_tool("list_sandbox_functions", {"query": "um_move"}))
+        assert fs == [{"name": "um_move", "signature": "um_move()", "summary": "Move it", "physical": True}]
         # Without the sandbox: the local plugins
         sandbox.available = False
         fs = _result(await client.call_tool("list_sandbox_functions", {"query": "helper"}))

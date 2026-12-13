@@ -184,6 +184,7 @@ class FakeSandbox:
         return [
             {"name": "global_variable_add", "full_signature": "global_variable_add(global_name, ...)", "docstring": ""},
             {"name": "um_helper", "full_signature": "um_helper(x)", "docstring": "A user module helper\n\nMore."},
+            {"name": "um_move", "full_signature": "um_move()", "docstring": "Move it", "physical": True},
         ]
 
     def user_module_diagnostics(self):

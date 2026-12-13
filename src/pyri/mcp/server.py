@@ -585,7 +585,7 @@ def create_server(
         """List the sandbox functions that PyRI procedures can call, with their signatures and a summary (the whole
         docstring with full=true). Robot motion, I/O, vision, global variables and more are done through these. They
         come from the PyRI sandbox, with the user modules' functions; if PyRI can't be reached, only the functions of
-        the PyRI plugins installed with pyri-mcp are listed."""
+        the PyRI plugins installed with pyri-mcp are listed. physical: true marks a function that moves hardware."""
         return await run(functools.partial(_sandbox_functions, query, full))
 
     @tool("read", checkout)
