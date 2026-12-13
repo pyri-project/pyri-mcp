@@ -354,3 +354,148 @@ async def test_cancel_aborts_the_run(sb_server, sandbox):
                 break
             await asyncio.sleep(0.02)
         assert run.aborted.is_set()
+
+
+class Jog:
+    """A background jog: it moves until released or stopped"""
+
+    def __init__(self):
+        import threading
+
+        self.release = threading.Event()
+        self.stopped = threading.Event()
+        self.started = []
+
+    def tool(self, ctx, target: float, fail: bool = False):
+        """Jog somewhere"""
+        from pyri.plugins.mcp_tools import McpBackgroundAction
+
+        self.started.append(target)
+
+        def run():
+            self.release.wait(30)
+            if self.stopped.is_set():
+                raise RuntimeError("jog stopped")
+            if fail:
+                raise RuntimeError("out of reach")
+            return {"at": np.float64(target)}
+
+        def stop():
+            self.stopped.set()
+            self.release.set()
+
+        return McpBackgroundAction(run, stop, lambda: {"moving_to": target})
+
+
+class FakeDebugger:
+    def __init__(self):
+        self.run_state = "idle"
+
+    def execution_state(self):
+        return {"run_state": self.run_state, "procedure_name": "main", "run_number": 4}
+
+
+@pytest.fixture
+def jog():
+    return Jog()
+
+
+@pytest.fixture
+def jog_server(store, sandbox, tmp_path, ctx, jog):
+    tools = dict(TOOLS)
+    tools["robotics.jog"] = McpTool("jog", jog.tool, "run", "client")
+    sandbox.sandbox_subtools = list(SANDBOX_SUBTOOLS)
+    debugger = FakeDebugger()
+    server = create_server(store, tmp_path / "c", sandbox, plugin_tools=tools, plugin_context=ctx, debugger=debugger)
+    server.fake_debugger = debugger
+    return server
+
+
+async def test_client_action_finishes(jog_server, jog):
+    jog.release.set()
+    async with Client(jog_server) as client:
+        r = _result(await client.call_tool("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 2}}))
+        assert r == {"tool": "robotics.jog", "status": "success", "result": {"at": 2.0}}
+        e = _error(
+            await client.call_tool("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 2, "fail": True}})
+        )
+        assert "robotics.jog failed: RuntimeError: out of reach" in e
+        e = _error(await client.call_tool("get_plugin_action", {}))
+        assert "Give run_number or action_id" in e
+
+
+async def test_client_action_running_blocks_sandbox(jog_server, jog, sandbox):
+    async with Client(jog_server) as client:
+        r = _result(
+            await client.call_tool("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 3}, "wait": 0.1})
+        )
+        assert r["status"] == "running" and r["progress"] == {"moving_to": 3}
+        aid = r["action_id"]
+        r = _result(await client.call_tool("get_plugin_action", {"action_id": aid, "wait": 0.1}))
+        assert r["status"] == "running"
+        # Nothing else moves meanwhile
+        for tool, args in (
+            ("run_procedure", {"name": "hello"}),
+            ("plugin_action", {"tool": "robotics.move_joints"}),
+            ("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 4}}),
+            ("debug_procedure", {"name": "hello"}),
+        ):
+            e = _error(await client.call_tool(tool, args))
+            assert f"robotics.jog (action {aid}) is still moving" in e, (tool, e)
+        assert sandbox.runs == [] and jog.started == [3]
+        # Reads still work
+        assert _result(await client.call_tool("plugin_read", {"tool": "cell.count"}))["status"] == "success"
+        r = _result(await client.call_tool("stop_all", {}))
+        assert r == {"stopped": True, "actions_stopped": [aid]}
+        assert jog.stopped.is_set()
+        r = _result(await client.call_tool("get_plugin_action", {"action_id": aid}))
+        assert r["status"] == "stopped" and "jog stopped" in r["error"]
+        e = _error(await client.call_tool("get_plugin_action", {"action_id": aid}))
+        assert f"No action {aid}" in e
+        # Free again
+        assert _result(await client.call_tool("run_procedure", {"name": "hello"}))["status"] == "success"
+
+
+async def test_client_action_refused_while_sandbox_runs(jog_server, jog):
+    jog_server.fake_debugger.run_state = "running"
+    async with Client(jog_server) as client:
+        e = _error(await client.call_tool("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 1}}))
+        assert 'The sandbox is running "main" (run 4)' in e
+        assert jog.started == []
+        # Stop subtools still work
+        assert _result(await client.call_tool("plugin_action", {"tool": "robotics.stop"}))["result"] == {
+            "stopped": True
+        }
+
+
+async def test_cancel_stops_client_action(jog_server, jog):
+    async with Client(jog_server) as client:
+        call = asyncio.ensure_future(
+            client.call_tool("plugin_action", {"tool": "robotics.jog", "arguments": {"target": 5}, "wait": 30})
+        )
+        for _ in range(100):
+            if jog.started:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        for _ in range(100):
+            if jog.stopped.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert jog.stopped.is_set()
+
+
+def test_stop_client_actions_on_close(store, tmp_path, ctx, jog):
+    tools = {"robotics.jog": McpTool("jog", jog.tool, "run", "client")}
+    server = create_server(store, tmp_path / "c", plugin_tools=tools, plugin_context=ctx)
+    assert server.stop_client_actions() == []
+
+
+def test_connection_context_max_jog_speed():
+    from pyri.mcp.plugin_tools import ConnectionContext
+
+    assert ConnectionContext(None).max_jog_speed == 25.0
+    assert ConnectionContext(None, max_jog_speed=40).max_jog_speed == 40.0

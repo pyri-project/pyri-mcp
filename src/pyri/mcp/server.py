@@ -14,7 +14,9 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .debug import DEFAULT_WAIT, DebugTools
-from .plugin_tools import DEFAULT_SUBTOOL_WAIT, MAX_SUBTOOL_WAIT, PluginTools, SubtoolError
+from pyri.plugins.mcp_tools import McpBackgroundAction
+
+from .plugin_tools import DEFAULT_SUBTOOL_WAIT, MAX_SUBTOOL_WAIT, ClientAction, PluginTools, SubtoolError
 from .procedures import ProcedureError, Procedures
 from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 from .help import HELP, prompt_text
@@ -152,6 +154,47 @@ def create_server(
     )
     # The sandbox subtool runs still going when their call returned, by run number: get_plugin_action follows them
     subtool_runs = {}
+    # The client subtools' background actions (jogs) not yet reported as ended, by action id
+    client_actions = {}
+    action_counter = [0]
+
+    def running_client_action():
+        return next((a for a in client_actions.values() if a.running), None)
+
+    def check_no_client_action(what):
+        """Refuse to start something in the sandbox while a client subtool moves hardware"""
+        a = running_client_action()
+        if a is not None:
+            raise ToolError(
+                f"{a.name} (action {a.action_id}) is still moving: wait for it (get_plugin_action) or stop it "
+                f"(stop_all), then {what}"
+            )
+
+    def check_sandbox_idle(name):
+        """Refuse a client run subtool while the sandbox runs something (a procedure, a subtool, the main program's
+        step). Returns a warning if the sandbox's state can't be read."""
+        if debugger is None:
+            return None
+        try:
+            state = debugger.execution_state()
+        except StoreError as e:
+            return f"The sandbox wasn't reached, so pyri-mcp couldn't check that nothing runs there: {e}"
+        if state["run_state"] in ("running", "paused"):
+            raise ToolError(
+                f'The sandbox is running "{state["procedure_name"]}" (run {state["run_number"]}): {name} moves hardware '
+                "outside the sandbox, so wait for the run or stop it (stop_all) first"
+            )
+        return None
+
+    def stop_client_actions(timeout=STOP_TIMEOUT):
+        """Stop every running client action; returns the ids of those stopped"""
+        stopped = []
+        for a in list(client_actions.values()):
+            if a.running:
+                a.stop(timeout)
+                stopped.append(a.action_id)
+        return stopped
+
     lock = asyncio.Lock()
 
     def tool(kind, annotations):
@@ -201,6 +244,8 @@ def create_server(
     else:
         mcp = MCPServer(name="pyri", title="PyRI", instructions=INSTRUCTIONS)
     mcp.resource_watcher = watcher
+    # Called when the server closes: a jog doesn't outlive it
+    mcp.stop_client_actions = stop_client_actions
 
     reads = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     checkout = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -465,6 +510,35 @@ def create_server(
             ret["warning"] = warning
         return ret
 
+    def client_action_result(action, finished, warning=None):
+        """The result of a client action's call: its result, or running with its action id and progress"""
+        r = action.result()
+        if not finished and r["status"] == "running":
+            ret = {
+                "tool": action.name,
+                "status": "running",
+                "action_id": action.action_id,
+                "progress": r.get("progress"),
+                "note": "Still moving: follow it with get_plugin_action(action_id=...); stop_all stops it",
+            }
+        else:
+            client_actions.pop(action.action_id, None)
+            if r["status"] == "failed":
+                raise ToolError(f"{action.name} failed: {r['error']}")
+            ret = {"tool": action.name, "status": r["status"], "result": r["result"]}
+            if r["error"]:
+                ret["error"] = r["error"]
+        if warning:
+            ret["warning"] = warning
+        return ret
+
+    async def follow_client_action(action, wait):
+        try:
+            return await asyncio.to_thread(action.wait, wait)
+        except asyncio.CancelledError:
+            threading.Thread(target=action.stop, args=(STOP_TIMEOUT,), daemon=True).start()
+            raise
+
     async def run_subtool(name, arguments, kinds, wait):
         """Check and run a subtool, not waiting for the other tools (a read must work while a procedure runs, and stop
         subtools must always work). Client subtools run in a thread here; the others in the sandbox, as a run."""
@@ -472,14 +546,24 @@ def create_server(
             s, args, warning = await asyncio.to_thread(subtools.prepare, name, arguments, kinds)
         except (SubtoolError, StoreError) as e:
             raise ToolError(str(e)) from e
+        wait = min(max(float(wait), 0.0), MAX_SUBTOOL_WAIT)
         if s.runs_in != "client":
             sb = need_sandbox()
+            if s.kind != "read":
+                check_no_client_action(f"run {name}")
             try:
                 sandbox_run = await asyncio.to_thread(sb.start_mcp_tool, name, args)
             except StoreError as e:
                 raise ToolError(str(e)) from e
-            finished = await follow_run(sandbox_run, min(max(float(wait), 0.0), MAX_SUBTOOL_WAIT))
+            finished = await follow_run(sandbox_run, wait)
             return subtool_result(name, sandbox_run, finished, warning)
+        if s.kind == "run":
+            check_no_client_action(f"run {name}")
+            try:
+                idle_warning = await asyncio.to_thread(check_sandbox_idle, name)
+            except StoreError as e:
+                raise ToolError(str(e)) from e
+            warning = "; ".join(w for w in (warning, idle_warning) if w) or None
         try:
             result = await asyncio.to_thread(subtools.run_client, s, args)
         except SubtoolError as e:
@@ -487,6 +571,15 @@ def create_server(
         except Exception as e:
             message = getattr(e, "message", None) or str(e)
             raise ToolError(f"{name} failed: {type(e).__name__}: {message}") from e
+        if isinstance(result, McpBackgroundAction):
+            if s.kind == "run":
+                # Checked again: another call may have started one meanwhile
+                check_no_client_action(f"run {name}")
+            action_counter[0] += 1
+            action = ClientAction(name, f"action-{action_counter[0]}", result)
+            client_actions[action.action_id] = action
+            finished = await follow_client_action(action, wait)
+            return client_action_result(action, finished, warning)
         ret = {"tool": name, "result": result}
         if warning:
             ret["warning"] = warning
@@ -495,9 +588,9 @@ def create_server(
     SubtoolWait = Annotated[
         float,
         Field(
-            description=f"For a subtool that runs in the sandbox: seconds to wait for it (default "
-            f"{DEFAULT_SUBTOOL_WAIT:g}, at most {MAX_SUBTOOL_WAIT:g}). If it is still running then, the call returns "
-            "its run number: follow it with get_plugin_action",
+            description=f"For a subtool that runs in the sandbox or moves for a while (a jog): seconds to wait for it "
+            f"(default {DEFAULT_SUBTOOL_WAIT:g}, at most {MAX_SUBTOOL_WAIT:g}). If it is still running then, the call "
+            "returns its run number or action id: follow it with get_plugin_action",
             ge=0,
         ),
     ]
@@ -542,19 +635,35 @@ def create_server(
     ) -> dict:
         """Run a run, write or stop subtool (see list_plugin_tools). Run subtools can move hardware: ask the user
         first. Run and write subtools are refused while the main program runs; the server's flags may refuse them
-        too. Stop subtools always work. Returns the subtool's result, or, for one that runs in the sandbox and is
-        still running after wait seconds, its run number (see get_plugin_action). Cancelling the call stops the
-        run."""
+        too. Stop subtools always work. Returns the subtool's result, or, for one still running after wait seconds,
+        its run number (a sandbox subtool) or action id (a jog): see get_plugin_action. Cancelling the call stops
+        it. A jog is refused while the sandbox runs something, and while it moves, procedures and other moves are
+        refused."""
         return await run_subtool(tool, arguments, ("run", "write", "stop"), wait)
 
     @tool("read", observes)
     async def get_plugin_action(
-        run_number: Annotated[int, Field(description="The run number plugin_action or plugin_read returned")],
+        run_number: Annotated[
+            Optional[int], Field(description="The run number plugin_action or plugin_read returned (sandbox subtools)")
+        ] = None,
+        action_id: Annotated[
+            Optional[str], Field(description="The action id plugin_action returned (client subtools, such as jogs)")
+        ] = None,
         wait: SubtoolWait = DEFAULT_SUBTOOL_WAIT,
     ) -> dict:
-        """Follow a sandbox subtool that was still running when plugin_action or plugin_read returned: waits up to
-        wait seconds, then returns its result, or that it is still running (with what it printed so far). A failure
-        is an error. Cancelling the call stops the run; stop_all stops it too."""
+        """Follow a subtool that was still running when plugin_action or plugin_read returned: give its run_number or
+        its action_id. Waits up to wait seconds, then returns its result, or that it is still running (with what it
+        printed, or its progress, so far). A failure is an error. Cancelling the call stops it; stop_all stops it
+        too."""
+        wait = min(max(float(wait), 0.0), MAX_SUBTOOL_WAIT)
+        if (run_number is None) == (action_id is None):
+            raise ToolError("Give run_number or action_id")
+        if action_id is not None:
+            action = client_actions.get(action_id)
+            if action is None:
+                raise ToolError(f"No action {action_id} is running from this server: it ended and was reported")
+            finished = await follow_client_action(action, wait)
+            return client_action_result(action, finished)
         entry = subtool_runs.get(run_number)
         if entry is None:
             raise ToolError(
@@ -562,7 +671,7 @@ def create_server(
                 "server didn't start it (get_output shows every run's output)"
             )
         name, sandbox_run = entry
-        finished = await follow_run(sandbox_run, min(max(float(wait), 0.0), MAX_SUBTOOL_WAIT))
+        finished = await follow_run(sandbox_run, wait)
         return subtool_result(name, sandbox_run, finished)
 
     def _sandbox_functions(query, full):
@@ -703,6 +812,7 @@ def create_server(
         WebUI carries) and, when it failed, error (the traceback). The sandbox runs one procedure at a time. Cancelling
         the call stops the procedure."""
         need_sandbox()
+        check_no_client_action("run a procedure")
         err = check_procedure_name(name)
         if err is not None:
             raise ToolError(err)
@@ -779,10 +889,17 @@ def create_server(
     @tool("stop", stops)
     async def stop_all() -> dict:
         """Stop every procedure running in the PyRI sandbox, whoever started it (this server, the WebUI, VS Code), as
-        the WebUI's Stop All does. A running main program stops too: its step's procedure fails. Call this first when
-        something goes wrong. A loop that calls no sandbox function can't be stopped this way."""
+        the WebUI's Stop All does. A running main program stops too: its step's procedure fails. The jogs this server
+        started stop too. Call this first when something goes wrong. A loop that calls no sandbox function can't be
+        stopped this way."""
+        stopped_actions = await asyncio.to_thread(stop_client_actions)
+        if sandbox is None and stopped_actions:
+            return {"stopped": True, "actions_stopped": stopped_actions}
         await unlocked(need_sandbox().stop_all)
-        return {"stopped": True}
+        ret = {"stopped": True}
+        if stopped_actions:
+            ret["actions_stopped"] = stopped_actions
+        return ret
 
     @tool("read", observes)
     async def get_output(
@@ -849,6 +966,7 @@ def create_server(
         can move the robot. Returns at once with the state; the program runs until a step stops it, an error, or
         stop_program. Follow it with get_program_state and get_output. Clear errors first (clear_program_errors)."""
         mp = need_program()
+        check_no_client_action("run the main program")
         if sandbox is not None:
             await unlocked(sandbox.start_output)
         return await unlocked(mp.control, "run")
@@ -858,6 +976,7 @@ def create_server(
         """Run one step of the main program (the one at the step pointer), then stop on the next one. It can move the
         robot. Returns at once: get_program_state says when the step is done."""
         mp = need_program()
+        check_no_client_action("step the main program")
         if sandbox is not None:
             await unlocked(sandbox.start_output)
         return await unlocked(mp.control, "step_one")
@@ -925,6 +1044,7 @@ def create_server(
         if (err := check_procedure_name(name)) is not None:
             raise ToolError(err)
         sb = need_sandbox()
+        check_no_client_action("debug a procedure")
         try:
             await asyncio.to_thread(sb.start_output)
         except StoreError:

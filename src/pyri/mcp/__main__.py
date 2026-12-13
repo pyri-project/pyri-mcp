@@ -50,9 +50,18 @@ def main(argv=None):
         help="With --read-only, also the tools that run procedures and the main program (run_procedure, run_program, "
         "step_program)",
     )
+    parser.add_argument(
+        "--max-jog-speed",
+        type=float,
+        default=25.0,
+        help="The highest speed, in percent of the maximum, at which subtools may jog hardware (robotics.jog_to_joints "
+        "and robotics.jog_joint; default 25)",
+    )
     args = parser.parse_args(argv)
     if args.allow_run and not args.read_only:
         parser.error("--allow-run only goes with --read-only: without it, every tool is available")
+    if not 1 <= args.max_jog_speed <= 100:
+        parser.error("--max-jog-speed must be between 1 and 100")
 
     url = args.device_manager_url
     if url is None and args.device_manager_identifier is None:
@@ -86,7 +95,7 @@ def main(argv=None):
         allow_run=args.allow_run,
         changes=RRChangeSource(connection),
         debugger=RRDebugger(connection),
-        plugin_context=ConnectionContext(connection),
+        plugin_context=ConnectionContext(connection, max_jog_speed=args.max_jog_speed),
     )
 
     async def serve():
@@ -94,7 +103,10 @@ def main(argv=None):
             lowlevel = server._lowlevel_server
             await lowlevel.run(read_stream, write_stream, lowlevel.create_initialization_options())
 
-    anyio.run(serve)
+    try:
+        anyio.run(serve)
+    finally:
+        server.stop_client_actions()
 
 
 if __name__ == "__main__":

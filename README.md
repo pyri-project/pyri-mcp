@@ -46,6 +46,8 @@ Options:
   the ones that stop (`stop_all`, `stop_program`, `pause_program`). For reviewing a system.
 * `--allow-run`: with `--read-only`, also the tools that run procedures and the main program (`run_procedure`,
   `run_program`, `step_program`).
+* `--max-jog-speed`: the highest speed, in percent, at which subtools jog hardware (`robotics.jog_to_joints`,
+  `robotics.jog_joint`); default 25. A faster jog is refused.
 
 For example, for a PyRI system on another machine:
 
@@ -72,7 +74,7 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `list_plugin_tools(plugin?, query?, full?)` | The subtools PyRI's plugins and user modules add (such as `robotics.get_robot_state`), with their kind (read, run, write or stop), where they run (`client`: in this server; `sandbox`: in the PyRI sandbox) and argument schema. The flags hide the subtools they don't allow. |
 | `plugin_read(tool, arguments?, wait?)` | Run a read subtool and return its result. A sandbox subtool can't move hardware. |
 | `plugin_action(tool, arguments?, wait?)` | Run a run, write or stop subtool. Run and write subtools are refused while the main program runs; stop subtools always work. A sandbox subtool still running after `wait` seconds (default 5, at most 30) returns its run number. |
-| `get_plugin_action(run_number, wait?)` | Follow a sandbox subtool that was still running: its result, or that it still runs. |
+| `get_plugin_action(run_number? or action_id?, wait?)` | Follow a subtool that was still running (a sandbox subtool by its run number, a jog by its action id): its result, or that it still runs. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
 | `read_procedure(name, kind?)` | Check out a procedure: a PyRI one to `<checkout-dir>/<name>.py`, a Blockly one to `<checkout-dir>/<name>.blockly.yaml` (see [Blockly procedures](#blockly-procedures)). A name that doesn't exist yet gives a new procedure of `kind` (`pyri` by default, or `blockly`). |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. A Blockly procedure is checked with Blockly first: problems refuse the write, warnings are returned. |
@@ -114,11 +116,21 @@ function's type hints (`pyri.util.mcp_schema`).
   The sandbox lists them, so a user module's new subtools appear at once. Read subtools run with physical actions
   refused: a function marked `@physical_action` (such as `robot_movej`) raises.
 
-pyri-robotics gives `robotics.get_robot_state` (client, read) and `robotics.move_joints`, `robotics.move_linear` and
-`robotics.gripper` (sandbox, run).
+- **Background actions**: a client subtool that moves hardware for a while, such as a jog, runs in a thread of this
+  server and is followed like a sandbox run, with an action id instead of a run number. It is refused while the
+  sandbox runs something; while it moves, this server refuses procedures, the main program, sandbox run subtools and
+  other moves. `stop_all` stops it, and so does closing the server.
 
-When the client cancels a call that runs something in the sandbox (`run_procedure`, `plugin_action`,
-`plugin_read`, `get_plugin_action`), the run is aborted, so the robot stops.
+pyri-robotics gives:
+- `robotics.get_robot_state` (client, read);
+- `robotics.move_joints`, `robotics.move_linear` and `robotics.gripper` (sandbox, run): motions through the motion
+  service, as procedures make them;
+- `robotics.jog_to_joints` and `robotics.jog_joint` (client, run): jogs through the jog service, as the WebUI's jog
+  panel makes them, at most at `--max-jog-speed`;
+- `robotics.stop_jog` (client, stop).
+
+When the client cancels a call that runs or moves something (`run_procedure`, `plugin_action`, `plugin_read`,
+`get_plugin_action`), the run or jog is stopped, so the robot stops.
 
 The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
 tags, bundles, configurations, devices, units and the safety rules.
@@ -254,7 +266,7 @@ Never allow `set_current_configuration` without asking: it switches the active d
 simulator to the real robot.
 
 `stop_all` is always available (also with `--read-only`): it stops every running procedure, and with them the main
-program. A procedure is stopped when it calls a sandbox function: a loop that calls none can't be stopped, so make
+program, and the jogs this server started. A procedure is stopped when it calls a sandbox function: a loop that calls none can't be stopped, so make
 loops call one, such as `time_wait`.
 
 For a review of a system without changing it, start the server with `--read-only` (and `--allow-run` if Claude may

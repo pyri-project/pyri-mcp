@@ -6,13 +6,18 @@ with plugin_read and plugin_action, instead of adding each one to its tool list.
 the others run in the sandbox, which lists them."""
 
 import inspect
+import logging
+import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from pyri.plugins.mcp_tools import McpTool, McpToolContext
+from pyri.plugins.mcp_tools import McpBackgroundAction, McpTool, McpToolContext
 from pyri.util import mcp_schema
 from pyri.util.mcp_schema import json_value  # noqa: F401  (re-exported)
 
-# How long plugin_read, plugin_action and get_plugin_action wait for a sandbox subtool before returning "running"
+log = logging.getLogger(__name__)
+
+# How long plugin_read, plugin_action and get_plugin_action wait for a sandbox subtool or a background action before
+# returning "running"
 DEFAULT_SUBTOOL_WAIT = 5.0
 MAX_SUBTOOL_WAIT = 30.0
 
@@ -51,8 +56,9 @@ class Subtool:
 
     @classmethod
     def from_plugin(cls, name: str, tool: McpTool) -> "Subtool":
-        """A client subtool of a plugin installed with pyri-mcp. Its first argument is the McpToolContext."""
-        mcp_schema.check_function(tool.function, skip_first=True)
+        """A client subtool of a plugin installed with pyri-mcp. Its first argument is the McpToolContext. It returns
+        JSON data, or an McpBackgroundAction."""
+        mcp_schema.function_parameters(tool.function, skip_first=True)
         return cls(
             name,
             tool.kind,
@@ -198,10 +204,13 @@ class PluginTools:
         return s
 
     def run_client(self, s: Subtool, arguments: Dict[str, Any]) -> Any:
-        """Run a client subtool (in this thread) and return its result as JSON data"""
+        """Run a client subtool (in this thread) and return its result as JSON data, or the McpBackgroundAction it
+        returned"""
         if self._context is None:
             raise SubtoolError("pyri-mcp has no connection to PyRI for plugin subtools")
         result = s.function(self._context, **arguments)
+        if isinstance(result, McpBackgroundAction):
+            return result
         try:
             return json_value(result)
         except TypeError as e:
@@ -218,11 +227,79 @@ class PluginTools:
         return s, args, warning
 
 
+class ClientAction:
+    """A client subtool's McpBackgroundAction, running in a thread of its own. Thread-safe."""
+
+    def __init__(self, name: str, action_id: str, action: McpBackgroundAction):
+        self.name = name
+        self.action_id = action_id
+        self._action = action
+        self._finished = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._result = None
+        self._error = None
+        threading.Thread(target=self._run, daemon=True, name=f"pyri-mcp {action_id}").start()
+
+    def _run(self):
+        try:
+            self._result = json_value(self._action.run())
+        except BaseException as e:  # noqa: B036
+            self._error = e
+        finally:
+            self._finished.set()
+
+    @property
+    def running(self) -> bool:
+        return not self._finished.is_set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._finished.wait(max(float(timeout), 0.0))
+
+    def stop(self, timeout: float = 10.0) -> bool:
+        """Stop the action (once), and wait up to timeout seconds for it to end. Returns whether it ended."""
+        with self._stop_lock:
+            if self._finished.is_set() or self._stopped:
+                return self._finished.wait(timeout)
+            self._stopped = True
+        try:
+            self._action.stop()
+        except Exception:
+            log.exception("Stopping %s failed", self.name)
+        return self._finished.wait(timeout)
+
+    def result(self) -> dict:
+        """{status: running, success, failed or stopped; result; progress (while running); error}"""
+        if not self._finished.is_set():
+            ret = {"status": "running", "result": None, "error": None}
+            if self._action.progress is not None:
+                try:
+                    ret["progress"] = json_value(self._action.progress())
+                except Exception as e:
+                    ret["progress"] = None
+                    ret["progress_error"] = getattr(e, "message", None) or str(e)
+            return ret
+        if self._error is not None:
+            e = self._error
+            message = getattr(e, "message", None) or str(e)
+            return {
+                "status": "stopped" if self._stopped else "failed",
+                "result": None,
+                "error": f"{type(e).__name__}: {message}",
+            }
+        return {"status": "stopped" if self._stopped else "success", "result": self._result, "error": None}
+
+
 class ConnectionContext(McpToolContext):
     """The McpToolContext of client subtools: the devices through pyri-mcp's device manager connection"""
 
-    def __init__(self, connection):
+    def __init__(self, connection, max_jog_speed: float = 25.0):
         self._connection = connection
+        self._max_jog_speed = float(max_jog_speed)
+
+    @property
+    def max_jog_speed(self) -> float:
+        return self._max_jog_speed
 
     @property
     def node(self):

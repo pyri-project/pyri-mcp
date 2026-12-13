@@ -81,6 +81,11 @@ Subtools that run in the sandbox run like a procedure, one at a time, with a run
 running after `wait` seconds, the call returns its run number: follow it with get_plugin_action, or stop it with
 stop_all. Cancelling the call stops the run. Read subtools can't move hardware.
 
+robotics.jog_to_joints and robotics.jog_joint jog the robot, as the WebUI's jog panel does, at most at the server's
+--max-jog-speed (default 25%). If the robot is still moving after `wait` seconds, the call returns an action id for
+get_plugin_action. robotics.stop_jog, stop_all and cancelling the call stop it. A jog is refused while a procedure
+runs, and procedures and other moves are refused while it moves.
+
 ## Units
 
 Angles are in radians and lengths in meters, in procedures, globals and sandbox functions, unless a function's doc
