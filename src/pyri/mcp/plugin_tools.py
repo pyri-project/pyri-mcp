@@ -282,8 +282,10 @@ class ClientAction:
         if self._error is not None:
             e = self._error
             message = getattr(e, "message", None) or str(e)
+            # Stopped from elsewhere too (robotics.stop_jog, the WebUI): the action was aborted
+            aborted = "OperationAborted" in ((getattr(e, "errorname", "") or "") + type(e).__name__)
             return {
-                "status": "stopped" if self._stopped else "failed",
+                "status": "stopped" if self._stopped or aborted else "failed",
                 "result": None,
                 "error": f"{type(e).__name__}: {message}",
             }

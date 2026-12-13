@@ -499,3 +499,19 @@ def test_connection_context_max_jog_speed():
 
     assert ConnectionContext(None).max_jog_speed == 25.0
     assert ConnectionContext(None, max_jog_speed=40).max_jog_speed == 40.0
+
+
+def test_client_action_aborted_elsewhere_is_stopped():
+    from pyri.mcp.plugin_tools import ClientAction
+    from pyri.plugins.mcp_tools import McpBackgroundAction
+
+    class OperationAbortedException(Exception):
+        pass
+
+    def run():
+        raise OperationAbortedException("Operation interrupted by new jog command")
+
+    a = ClientAction("robotics.jog", "action-1", McpBackgroundAction(run, lambda: None))
+    assert a.wait(5)
+    r = a.result()
+    assert r["status"] == "stopped" and "interrupted" in r["error"]
