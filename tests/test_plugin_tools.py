@@ -515,3 +515,34 @@ def test_client_action_aborted_elsewhere_is_stopped():
     assert a.wait(5)
     r = a.result()
     assert r["status"] == "stopped" and "interrupted" in r["error"]
+
+
+def snapshot(ctx, n: int = 1) -> dict:
+    """Images the model sees"""
+    from pyri.plugins.mcp_tools import McpImage
+
+    return {"camera": "camera", "frames": [McpImage(b"\xff\xd8\xff" + bytes([i])) for i in range(n)]}
+
+
+async def test_images_in_results(store, tmp_path, ctx):
+    import base64
+
+    tools = {"vision.snapshot": McpTool("snapshot", snapshot, "read", "client")}
+    server = create_server(store, tmp_path / "c", plugin_tools=tools, plugin_context=ctx)
+    async with Client(server) as client:
+        r = await client.call_tool("plugin_read", {"tool": "vision.snapshot", "arguments": {"n": 2}})
+        assert not r.is_error, r.content
+        data = json.loads(r.content[0].text)
+        assert data == {
+            "tool": "vision.snapshot",
+            "result": {
+                "camera": "camera",
+                "frames": [{"image": 1, "mime_type": "image/jpeg"}, {"image": 2, "mime_type": "image/jpeg"}],
+            },
+        }
+        assert [c.type for c in r.content] == ["text", "image", "image"]
+        assert base64.b64decode(r.content[2].data) == b"\xff\xd8\xff\x01"
+        assert r.content[1].mime_type == "image/jpeg"
+        # Without images: plain JSON
+        r = _result(await client.call_tool("plugin_read", {"tool": "vision.snapshot", "arguments": {"n": 0}}))
+        assert r["result"]["frames"] == []

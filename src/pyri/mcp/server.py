@@ -1,6 +1,7 @@
 """The MCP server and its tools."""
 
 import asyncio
+import base64
 import functools
 import json
 import logging
@@ -9,14 +10,21 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from . import sandbox_functions
 from .debug import DEFAULT_WAIT, DebugTools
 from pyri.plugins.mcp_tools import McpBackgroundAction
 
-from .plugin_tools import DEFAULT_SUBTOOL_WAIT, MAX_SUBTOOL_WAIT, ClientAction, PluginTools, SubtoolError
+from .plugin_tools import (
+    DEFAULT_SUBTOOL_WAIT,
+    MAX_SUBTOOL_WAIT,
+    ClientAction,
+    PluginTools,
+    SubtoolError,
+    split_images,
+)
 from .procedures import ProcedureError, Procedures
 from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 from .help import HELP, prompt_text
@@ -510,6 +518,19 @@ def create_server(
             ret["warning"] = warning
         return ret
 
+    def with_images(ret):
+        """ret, or, if it holds images (McpImage), a result with them as image content after the JSON"""
+        images = []
+        data = split_images(ret, images)
+        if not images:
+            return ret
+        content = [TextContent(type="text", text=json.dumps(data, indent=2))]
+        for img in images:
+            content.append(
+                ImageContent(type="image", data=base64.b64encode(img.data).decode("ascii"), mime_type=img.mime_type)
+            )
+        return CallToolResult(content=content, structured_content=data)
+
     def client_action_result(action, finished, warning=None):
         """The result of a client action's call: its result, or running with its action id and progress"""
         r = action.result()
@@ -530,7 +551,7 @@ def create_server(
                 ret["error"] = r["error"]
         if warning:
             ret["warning"] = warning
-        return ret
+        return with_images(ret)
 
     async def follow_client_action(action, wait):
         try:
@@ -583,7 +604,7 @@ def create_server(
         ret = {"tool": name, "result": result}
         if warning:
             ret["warning"] = warning
-        return ret
+        return with_images(ret)
 
     SubtoolWait = Annotated[
         float,

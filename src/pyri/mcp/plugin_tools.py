@@ -10,7 +10,7 @@ import logging
 import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from pyri.plugins.mcp_tools import McpBackgroundAction, McpTool, McpToolContext
+from pyri.plugins.mcp_tools import McpBackgroundAction, McpImage, McpTool, McpToolContext
 from pyri.util import mcp_schema
 from pyri.util.mcp_schema import json_value  # noqa: F401  (re-exported)
 
@@ -24,6 +24,29 @@ MAX_SUBTOOL_WAIT = 30.0
 
 class SubtoolError(Exception):
     """A subtool that doesn't exist, isn't allowed, or was given bad arguments"""
+
+
+def result_value(value: Any) -> Any:
+    """A client subtool's result as JSON data, keeping its McpImage values (see split_images)"""
+    if isinstance(value, McpImage):
+        return value
+    if isinstance(value, dict):
+        return {str(k): result_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [result_value(v) for v in value]
+    return json_value(value)
+
+
+def split_images(value: Any, images: List[McpImage]) -> Any:
+    """value with each McpImage replaced by {"image": n, "mime_type": ...} (n from 1), appending them to images"""
+    if isinstance(value, McpImage):
+        images.append(value)
+        return {"image": len(images), "mime_type": value.mime_type}
+    if isinstance(value, dict):
+        return {k: split_images(v, images) for k, v in value.items()}
+    if isinstance(value, list):
+        return [split_images(v, images) for v in value]
+    return value
 
 
 def _summary(doc: str) -> str:
@@ -212,7 +235,7 @@ class PluginTools:
         if isinstance(result, McpBackgroundAction):
             return result
         try:
-            return json_value(result)
+            return result_value(result)
         except TypeError as e:
             raise TypeError(f"The subtool returned a value that can't be written as JSON: {e}") from None
 
@@ -243,7 +266,7 @@ class ClientAction:
 
     def _run(self):
         try:
-            self._result = json_value(self._action.run())
+            self._result = result_value(self._action.run())
         except BaseException as e:  # noqa: B036
             self._error = e
         finally:
