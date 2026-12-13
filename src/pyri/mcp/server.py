@@ -60,6 +60,9 @@ To find out why a procedure misbehaves, debug it: debug_procedure runs it paused
 debug_continue move on (they return where it paused, with its call stack); get_frame_variables shows its variables;
 set_breakpoints pauses at lines or Blockly blocks (by tree path). Breakpoints pause every run: clear them when done.
 
+PyRI's plugins add subtools, such as robotics.get_robot_state: list_plugin_tools lists them with their arguments;
+plugin_read runs read subtools and plugin_action the others.
+
 If something goes wrong, call stop_all: it stops every running procedure, and with it the main program."""
 
 Filter = Annotated[

@@ -70,6 +70,12 @@ aren't devices); add_device(nickname, device=...) adds one to the current config
 or by url (check_service_url first). remove_device removes one: the procedures that use it then fail, so ask the user
 first. Neither works while the main program runs.
 
+## Plugin subtools
+
+Plugins add subtools, named <plugin>.<name>, such as robotics.get_robot_state (a robot's joint positions, end pose,
+command mode and state flags). list_plugin_tools lists them with their argument schemas. Run read subtools with
+plugin_read, and run, write and stop subtools with plugin_action. Run subtools can move hardware: ask the user first.
+
 ## Units
 
 Angles are in radians and lengths in meters, in procedures, globals and sandbox functions, unless a function's doc

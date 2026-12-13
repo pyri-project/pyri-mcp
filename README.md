@@ -69,6 +69,9 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `check_service_url(url)` | Connect to the service at a URL and describe it, without adding it. |
 | `add_device(nickname, device? \| node + service_name? \| url?, associated_devices?, replace?)` | Add a device to the current configuration: a detected device, a detected service, or a URL. Refused while the main program runs. |
 | `remove_device(nickname, force?)` | Remove a device from the current configuration. Refused while the main program runs, and for PyRI's own (quiet) services unless `force`. |
+| `list_plugin_tools(plugin?, query?, full?)` | The subtools PyRI's plugins add (such as `robotics.get_robot_state`), with their kind (read, run, write or stop), where they run (`client`: in this server; `sandbox`: in the PyRI sandbox) and argument schema. The flags hide the subtools they don't allow. |
+| `plugin_read(tool, arguments?)` | Run a read subtool and return its result. |
+| `plugin_action(tool, arguments?)` | Run a run, write or stop subtool. Run and write subtools are refused while the main program runs; stop subtools always work. |
 | `list_sandbox_functions(query?, full?)` | The functions procedures can call, with their signatures and docs, including the user modules' functions. |
 | `read_procedure(name, kind?)` | Check out a procedure: a PyRI one to `<checkout-dir>/<name>.py`, a Blockly one to `<checkout-dir>/<name>.blockly.yaml` (see [Blockly procedures](#blockly-procedures)). A name that doesn't exist yet gives a new procedure of `kind` (`pyri` by default, or `blockly`). |
 | `write_procedure(name, force?)` | Save the checked-out file to PyRI. Refused if the procedure changed in PyRI since the checkout, unless `force`. Returns the diagnostics about the procedure. A Blockly procedure is checked with Blockly first: problems refuse the write, warnings are returned. |
@@ -97,6 +100,11 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `debug_step(kind?, wait?)`, `debug_continue(wait?)`, `debug_pause(wait?)` | Step (over, into, out), continue or pause; each returns where it paused next, or that it ended (with its result). |
 | `set_breakpoints(name, lines?, blocks?, source_type?)`, `set_exception_breakpoints(filters)`, `clear_breakpoints()` | Breakpoints at lines of a procedure or user module, or at Blockly blocks by tree path (`body[1]`); pause on uncaught or raised errors. They pause every run, the WebUI's and the main program's too. |
 | `get_frame_variables(frame?, path?)` | The variables of a frame of the paused procedure, and the items or attributes of an expandable one. |
+
+Plugins add subtools through the `pyri.plugins.mcp_tools` entry point group (see `pyri.plugins.mcp_tools` in
+pyri-common). The server lists and runs them through `list_plugin_tools`, `plugin_read` and `plugin_action` instead of
+adding them to the tool list, so the client's tool list doesn't grow with each plugin. Their arguments are checked
+against a schema made from the function's type hints. pyri-robotics gives `robotics.get_robot_state`.
 
 The `pyri://help` resource and the `pyri` prompt explain PyRI to the client: procedures, the main program, globals,
 tags, bundles, configurations, devices, units and the safety rules.
