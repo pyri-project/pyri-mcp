@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from mcp import Client
@@ -126,7 +127,7 @@ def server(store, sandbox, program_master, tmp_path):
 async def test_create_edit_and_reload(server, store, program_master):
     async with Client(server) as client:
         r = _result(await client.call_tool("read_program", {}))
-        assert r["new"] and r["path"].endswith("programs/main.yaml")
+        assert r["new"] and Path(r["path"]).as_posix().endswith("programs/main.yaml")
         with open(r["path"], "w") as f:
             f.write(PROGRAM_FILE)
         w = _result(await client.call_tool("write_program", {}))
