@@ -168,10 +168,28 @@ class _Checkouts:
         if self.tag not in info.tags or not isinstance(value, str):
             raise ConflictError(f"{name} in PyRI is not a {self.noun} pyri-mcp can edit (tags {info.tags})")
 
+    # --- The stored value. Procedures and user modules are strings; other kinds (the main program) override these
+
+    suffix = ".py"
+
+    def get_value(self, name: str):
+        """(value, info) of the variable. Raises VariableNotFound"""
+        return self.store.get_variable(self.device, name)
+
+    def same_value(self, value, src: str) -> bool:
+        """True if the stored value is what the file's text gives"""
+        return value == src
+
+    def add_value(self, name: str, src: str) -> None:
+        self.store.add_string_variable(self.device, name, src, [self.tag], self.new_doc)
+
+    def set_value(self, name: str, src: str, current) -> None:
+        self.store.set_string_variable(self.device, name, src)
+
     # --- Files
 
     def path(self, name: str) -> Path:
-        return self.checkout_dir / f"{name}.py"
+        return self.checkout_dir / f"{name}{self.suffix}"
 
     def read_file(self, name: str) -> Optional[str]:
         """The file's text, with its line endings as \n (an editor on Windows may save \r\n): sources are stored
@@ -241,7 +259,7 @@ class _Checkouts:
         self.check_source(name, src, str(self.path(name)))
 
         try:
-            current, info = self.store.get_variable(self.device, name)
+            current, info = self.get_value(name)
         except VariableNotFound:
             current, info = None, None
 
@@ -260,11 +278,11 @@ class _Checkouts:
                     f"{name} was deleted in PyRI since it was checked out. Call {self.write_tool} with force=true to "
                     "create it again"
                 )
-            self.store.add_string_variable(self.device, name, src, [self.tag], self.new_doc)
+            self.add_value(name, src)
             action = "created"
         else:
             self.check_editable(name, current, info)
-            if current == src:
+            if self.same_value(current, src):
                 action = "unchanged"
             elif not entry.get("new") and entry.get("uid") and info.uid and info.uid != entry["uid"] and not force:
                 raise ConflictError(
@@ -286,7 +304,7 @@ class _Checkouts:
                         f"{self.read_tool} with overwrite_local=true, and merge. Or call {self.write_tool} with "
                         "force=true to replace the other edit"
                     )
-                self.store.set_string_variable(self.device, name, src)
+                self.set_value(name, src, current)
                 action = "written"
 
         # Record what is in PyRI now. If someone else wrote in between, keep the old updated_on, so that the next
@@ -299,10 +317,10 @@ class _Checkouts:
     def _record(self, name: str, src: str, entry: dict, index: dict, ret: Optional[dict] = None) -> None:
         """Make the checkout's entry follow what is in PyRI, if it is the file's text"""
         try:
-            after, info = self.store.get_variable(self.device, name)
+            after, info = self.get_value(name)
         except VariableNotFound:
             after, info = None, None
-        if after == src and info is not None:
+        if info is not None and self.same_value(after, src):
             index[name] = {"new": False, "updated_on": info.updated_on, "sha256": _hash(src), "uid": info.uid}
             if ret is not None:
                 ret["updated_on"] = info.updated_on
@@ -519,6 +537,16 @@ class Procedures:
         index = _Index(self.checkout_dir / INDEX_FILE)
         self.procedures = ProcedureCheckouts(store, self.checkout_dir, index)
         self.modules = ModuleCheckouts(store, self.checkout_dir / USER_MODULES_SUBDIR, index)
+        from .blockly import BlocklyCheckouts
+
+        self.blockly = BlocklyCheckouts(store, self.checkout_dir, index)
+
+    def _checkouts_of(self, name: str):
+        """The checkouts (PyRI or Blockly) that have a procedure checked out, or None"""
+        for c in (self.procedures, self.blockly):
+            if name in c.index.load(c.section) or c.read_file(name) is not None:
+                return c
+        return None
 
     def path(self, name: str) -> Path:
         return self.procedures.path(name)
@@ -548,6 +576,7 @@ class Procedures:
         base = {"device": PROCEDURE_DEVICE, "tags": {"$in": [PYRI_TAG, BLOCKLY_TAG]}}
         infos = self.store.query_variables_info(and_filter(base, filter))
         index = self.procedures.index.load(self.procedures.section)
+        blockly_index = self.blockly.index.load(self.blockly.section)
         sandbox_procs = self._sandbox_procedures()
         by_name = {p.get("name"): p for p in sandbox_procs or []}
         ret = []
@@ -567,20 +596,16 @@ class Procedures:
                     p["error"] = sp["error"]
             if info.name in index:
                 p["checkout"] = self.procedures.local_state(info.name, index[info.name])
+            elif info.name in blockly_index:
+                p["checkout"] = self.blockly.local_state(info.name, blockly_index[info.name])
             ret.append(p)
         if filter is None or filter == {}:
             # New procedures that are checked out but not written yet
             listed = {p["name"] for p in ret}
-            for name, entry in sorted(index.items()):
-                if entry.get("new") and name not in listed:
-                    ret.append(
-                        {
-                            "name": name,
-                            "kind": "pyri",
-                            "new": True,
-                            "checkout": self.procedures.local_state(name, entry),
-                        }
-                    )
+            for c, idx, kind in ((self.procedures, index, "pyri"), (self.blockly, blockly_index, "blockly")):
+                for name, entry in sorted(idx.items()):
+                    if entry.get("new") and name not in listed:
+                        ret.append({"name": name, "kind": kind, "new": True, "checkout": c.local_state(name, entry)})
             # The user modules' procedures: edited as their module
             for sp in sandbox_procs or []:
                 if sp.get("kind") == "module":
@@ -596,26 +621,145 @@ class Procedures:
                     )
         return ret
 
-    def read_procedure(self, name: str, overwrite_local: bool = False) -> dict:
+    def known_procedure_names(self) -> Optional[set]:
+        """The names a program step can run: the stored procedures, and the user module procedures when the sandbox is
+        reachable"""
+        infos = self.store.query_variables_info({"device": PROCEDURE_DEVICE})
+        names = {i.name for i in infos}
+        for sp in self._sandbox_procedures() or []:
+            names.add(sp.get("name"))
+        return names
+
+    def read_procedure(self, name: str, overwrite_local: bool = False, kind: Optional[str] = None) -> dict:
         if isinstance(name, str) and _MODULE_PROCEDURE_RE.fullmatch(name):
             raise ProcedureError(
                 f"{name} is a user module procedure: edit its module with read_user_module({name.split('.')[0]!r})"
             )
+        check_name(name)
+        if kind not in (None, "pyri", "blockly"):
+            raise ProcedureError(f'kind is "pyri" or "blockly", not {kind!r}')
+        try:
+            value, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+        except VariableNotFound:
+            value, info = None, None
+        if info is not None:
+            stored_kind = procedure_kind(info.tags)
+            if kind is not None and kind != stored_kind:
+                raise ProcedureError(f"{name} is a {stored_kind} procedure, not a {kind} one")
+            kind = stored_kind
+        kind = kind or "pyri"
+        c = self.blockly if kind == "blockly" else self.procedures
+        other = self.procedures if c is self.blockly else self.blockly
+        if other.read_file(name) is not None or name in other.index.load(other.section):
+            raise ProcedureError(
+                f"{name} is checked out as a {'Blockly' if other is self.blockly else 'PyRI'} procedure "
+                f"({other.path(name)}). Release it first (release_procedure)"
+            )
+        if c is self.blockly:
+            return self.blockly.read(name, overwrite_local, value, info)
         return self.procedures.read(name, overwrite_local)
 
     def write_procedure(self, name: str, force: bool = False) -> dict:
-        ret = self.procedures.write(name, force)
+        check_name(name)
+        warnings = []
+        if self._checkouts_of(name) is self.blockly:
+            from .blockly import check_with_sandbox, parse_file
+
+            src = self.blockly.read_file(name)
+            if src is not None and name in self.blockly.index.load(self.blockly.section):
+                path = str(self.blockly.path(name))
+                parse_file(name, src, path)
+                try:
+                    stored, _ = self.store.get_variable(PROCEDURE_DEVICE, name)
+                except VariableNotFound:
+                    stored = None
+                warnings = check_with_sandbox(
+                    self.sandbox, name, src, stored if isinstance(stored, str) else None, path
+                )
+            ret = self.blockly.write(name, force)
+            ret["kind"] = "blockly"
+        else:
+            ret = self.procedures.write(name, force)
+        if warnings:
+            ret["warnings"] = warnings
         ret.update(self.diagnostics(lambda d: f'"{name}"' in d["text"]))
         return ret
 
     def release_procedure(self, name: str, discard: bool = False) -> dict:
+        c = self._checkouts_of(name)
+        if c is self.blockly:
+            return self.blockly.release(name, discard)
         return self.procedures.release(name, discard)
 
-    # --- Globals
+    def blockly_python(self, name: str, from_checkout: bool = False) -> dict:
+        from .blockly import compile_python
 
-    def list_globals(self, filter: Optional[dict] = None) -> List[dict]:
-        infos = self.store.query_variables_info(and_filter({"device": "globals"}, filter))
-        return [i.to_dict() for i in sorted(infos, key=lambda i: i.name)]
+        if self.sandbox is None:
+            raise ProcedureError("pyri-mcp has no connection to the PyRI sandbox, which compiles Blockly")
+        check_name(name)
+        if from_checkout:
+            from pyri.util.blockly_tree import BlocklyTreeError, from_tree, load_tree
+
+            src = self.blockly.read_file(name)
+            if src is None:
+                raise ProcedureError(f"{name} is not checked out as a Blockly procedure")
+            try:
+                doc = json.dumps(from_tree(load_tree(src, str(self.blockly.path(name)))))
+            except BlocklyTreeError as e:
+                raise ProcedureError(str(e)) from e
+        else:
+            value, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+            if procedure_kind(info.tags) != "blockly":
+                raise ProcedureError(f"{name} is not a Blockly procedure")
+            doc = value
+        ret = compile_python(self.sandbox, doc)
+        ret["name"] = name
+        return ret
+
+    def blockly_block_catalog(self, query=None, category=None, full=False) -> List[dict]:
+        from .blockly import catalog_entries
+
+        if self.sandbox is None:
+            raise ProcedureError("pyri-mcp has no connection to the PyRI sandbox, which has the Blockly blocks")
+        return catalog_entries(self.sandbox.blockly_block_catalog(), query, category, full)
+
+    def delete_procedure(self, name: str, discard: bool = False) -> dict:
+        check_name(name)
+        c = self._checkouts_of(name) or self.procedures
+        index = c.index.load(c.section)
+        if c.has_unsaved_changes(name, index.get(name)) and not discard:
+            raise ProcedureError(
+                f"{c.path(name)} has changes that were not written to PyRI. Call delete_procedure with discard=true "
+                "to delete the procedure and drop them"
+            )
+        _, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+        if procedure_kind(info.tags) == "unknown":
+            raise ProcedureError(f"{name} is not a procedure (tags {info.tags})")
+        self.store.delete_variable(PROCEDURE_DEVICE, name)
+        if name in index or c.read_file(name) is not None:
+            c._forget(name, index)
+        return {"name": name, "deleted": True}
+
+    def copy_procedure(self, name: str, new_name: str) -> dict:
+        from pyri.util.procedures import rename_procedure_function
+
+        check_name(name)
+        check_name(new_name)
+        value, info = self.store.get_variable(PROCEDURE_DEVICE, name)
+        if procedure_kind(info.tags) == "unknown" or not isinstance(value, str):
+            raise ProcedureError(f"{name} is not a procedure (tags {info.tags})")
+        try:
+            self.store.get_variable(PROCEDURE_DEVICE, new_name)
+        except VariableNotFound:
+            pass
+        else:
+            raise ProcedureError(f"Procedure {new_name} already exists")
+        c = self._checkouts_of(new_name)
+        if c is not None:
+            raise ProcedureError(f"{c.path(new_name)} is checked out. Release it first (release_procedure)")
+        src = rename_procedure_function(value, list(info.tags), name, new_name)
+        self.store.add_string_variable(PROCEDURE_DEVICE, new_name, src, list(info.tags), info.doc)
+        return {"name": new_name, "copied_from": name, "kind": procedure_kind(info.tags)}
 
     # --- User modules
 

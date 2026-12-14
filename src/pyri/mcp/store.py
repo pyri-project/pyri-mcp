@@ -158,6 +158,19 @@ class DeviceManagerConnection:
                 f"Could not connect to {what} through {self._where()}. Is PyRI running? ({_error_message(e)})"
             ) from e
 
+    def device_manager(self):
+        """The device manager's client"""
+        self.client("variable_storage", "the PyRI variable storage")  # connects the device manager client
+        with self._lock:
+            dm = self._device_manager
+        try:
+            ok, c = dm._device_manager.TryGetDefaultClientWait(self.timeout)
+        except Exception as e:
+            raise ServiceUnavailable(f"Could not connect to {self._where()}: {_error_message(e)}") from e
+        if not ok:
+            raise ServiceUnavailable(f"Could not connect to {self._where()}. Is PyRI running?")
+        return c
+
 
 def call_rr(fn):
     """Call a Robot Raconteur function, turning its errors into StoreError"""

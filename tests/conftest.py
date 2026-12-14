@@ -93,6 +93,38 @@ class FakeStore:
         del self.vars[(device, name)]
 
 
+class FakeRun:
+    """A sandbox run (pyri.mcp.sandbox.SandboxRun). result: its result once it ends. block: it runs until release is
+    set or it is aborted."""
+
+    def __init__(self, result=None, run_number=1, block=False):
+        import threading
+
+        self.run_number = run_number
+        self._result = dict(result or {"status": "success", "value": "SUCCESS", "printed": ["ran"], "error": None})
+        self.release = threading.Event()
+        self.aborted = threading.Event()
+        self.waits = []
+        if not block:
+            self.release.set()
+
+    def wait(self, timeout):
+        self.waits.append(timeout)
+        return self.release.wait(timeout)
+
+    def abort(self, timeout):
+        if not self.release.is_set():
+            self.aborted.set()
+            self._result = {"status": "stopped", "value": None, "printed": ["partial"], "error": "OperationAborted"}
+            self.release.set()
+        return True
+
+    def result(self):
+        if not self.release.is_set():
+            return {"status": "running", "value": None, "printed": ["partial"], "error": None}
+        return dict(self._result)
+
+
 class FakeSandbox:
     """The sandbox's lists, from the fake store: a user module "fails to load" if its source contains "BROKEN".
     Runs are recorded and answered from `runs`."""
@@ -102,6 +134,15 @@ class FakeSandbox:
         self.runs = []
         self.run_result = None
         self.available = True
+        # Runs wait until last_run.release is set (or they are aborted)
+        self.block_runs = False
+        self.last_run = None
+        # The sandbox's MCP subtools (getf_mcp_tools), and their results by name
+        self.sandbox_subtools = []
+        self.subtool_results = {}
+        from pyri.mcp.sandbox import OutputBuffer
+
+        self.output = OutputBuffer(lambda: None)
 
     def _check(self):
         if not self.available:
@@ -143,6 +184,7 @@ class FakeSandbox:
         return [
             {"name": "global_variable_add", "full_signature": "global_variable_add(global_name, ...)", "docstring": ""},
             {"name": "um_helper", "full_signature": "um_helper(x)", "docstring": "A user module helper\n\nMore."},
+            {"name": "um_move", "full_signature": "um_move()", "docstring": "Move it", "physical": True},
         ]
 
     def user_module_diagnostics(self):
@@ -161,17 +203,263 @@ class FakeSandbox:
             if "BROKEN" in src
         ]
 
-    def run_procedure(self, name, params, timeout):
+    def start_procedure(self, name, params):
         self._check()
-        self.runs.append((name, list(params), timeout))
-        return self.run_result or {
-            "name": name,
-            "status": "success",
-            "result_code": "SUCCESS",
-            "printed": ["ran"],
-            "error": None,
-            "run_number": 1,
-        }
+        self.runs.append((name, list(params)))
+        self.last_run = FakeRun(self.run_result, run_number=len(self.runs), block=self.block_runs)
+        return self.last_run
+
+    def mcp_tools(self):
+        self._check()
+        return list(self.sandbox_subtools)
+
+    def start_mcp_tool(self, name, arguments):
+        self._check()
+        self.runs.append((name, dict(arguments)))
+        result = self.subtool_results.get(name, {"status": "success", "value": "null", "printed": [], "error": None})
+        self.last_run = FakeRun(result, run_number=len(self.runs), block=self.block_runs)
+        return self.last_run
+
+    def compile_blockly(self, blockly_json):
+        """Problems for a block of type bad_block (named by its id), a warning for text_print with no TEXT"""
+        import json as _json
+
+        self._check()
+        self.compiled = _json.loads(blockly_json)
+        problems, warnings = [], []
+
+        def walk(v):
+            if isinstance(v, dict):
+                if v.get("type") == "bad_block":
+                    problems.append(f'block "{v["id"]}" (bad_block): there is no block type "bad_block"')
+                if v.get("type") == "text_print" and "TEXT" not in (v.get("inputs") or {}):
+                    warnings.append(f'block "{v["id"]}" (text_print): its input TEXT is empty')
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, list):
+                for x in v:
+                    walk(x)
+
+        walk(self.compiled)
+        return {"python": None if problems else "def p():\n    pass\n", "problems": problems, "warnings": warnings}
+
+    def blockly_block_catalog(self):
+        self._check()
+        return [
+            {"type": "text_print", "category": "Text", "output": False, "statement": True, "text": "print ?",
+             "tooltip": "Print text", "fields": [], "inputs": [{"name": "TEXT", "kind": "value"}]},
+            {"type": "robot_movej", "category": "Robotics", "output": False, "statement": True,
+             "text": "move to ? speed 100 wait", "doc": "Move the robot\n\nIn radians",
+             "fields": [{"name": "SPEED", "kind": "number", "default": 100}, {"name": "WAIT", "kind": "checkbox"}],
+             "inputs": [{"name": "JOINT_VECTOR", "kind": "value", "check": None}], "sandbox_function": "robot_movej"},
+        ]  # fmt: skip
+
+    def stop_all(self):
+        self._check()
+        self.stopped = getattr(self, "stopped", 0) + 1
+
+    def start_output(self):
+        self._check()
+        self.output_started = True
+
+    def get_output(self, since_run, max_entries):
+        self._check()
+        self.output_started = True
+        return self.output.read(since_run, max_entries)
+
+
+class FakeProgramMaster:
+    """The program master, with the program stored in the fake store. state flags follow the calls"""
+
+    def __init__(self, store):
+        self.store = store
+        self.calls = []
+        self.flags = ["ready", "stopped"]
+        self.current_step = None
+        self.available = True
+
+    def _check(self):
+        if not self.available:
+            raise ServiceUnavailable("Could not connect to the PyRI program master")
+
+    def read_program(self, name):
+        import copy
+
+        value, info = self.store.get_variable("program", name)
+        if info.datatype != "tech.pyri.program_master.PyriProgram":
+            raise StoreError("not a program")
+        return copy.deepcopy(value), info
+
+    def write_program(self, name, program, create):
+        import copy
+
+        self.calls.append(("write", name, create))
+        if create:
+            if ("program", name) in self.store.vars:
+                raise StoreError(f"Variable {name} already exists")
+            doc = "Main program"
+        else:
+            _, info = self.store.get_variable("program", name)
+            doc = info.doc
+        self.store.put(
+            "program", name, copy.deepcopy(program), ["system:program"], "tech.pyri.program_master.PyriProgram", doc
+        )
+
+    def state(self):
+        from pyri.mcp.program import STATE_FLAGS, state_to_dict
+
+        self._check()
+        flags = 0
+        for f in self.flags:
+            flags |= STATE_FLAGS[f]
+        step_id = None
+        if self.current_step is not None and ("program", "main") in self.store.vars:
+            prog = self.store.vars[("program", "main")][0]
+            step_id = next((s["id"] for s in prog["steps"] if s["name"] == self.current_step), None)
+        return state_to_dict(flags, "main", "", None, step_id)
+
+    def call(self, op, *args):
+        self._check()
+        self.calls.append((op, *args))
+        if op == "run":
+            self.flags = ["ready", "running"]
+        elif op == "stop":
+            self.flags = ["ready", "stopped"]
+        elif op == "setf_step_pointer_by_name":
+            self.current_step = args[0]
+
+
+class FakeSystem:
+    """Values, tags and configurations from the fake store; two devices"""
+
+    def __init__(self, store):
+        self.store = store
+        self.categories = [
+            {"category": "kind", "doc": "", "cardinality": "one", "open_names": False, "bundle_attribute": False,
+             "param_type": "none", "source": "pyri"},
+            {"category": "bundle", "doc": "", "cardinality": "many", "open_names": True, "bundle_attribute": False,
+             "param_type": "numbers", "source": "pyri"},
+            {"category": "image_sequence", "doc": "", "cardinality": "many", "open_names": True,
+             "bundle_attribute": True, "param_type": "none", "source": "pyri"},
+            {"category": "display", "doc": "", "cardinality": "many", "open_names": False, "bundle_attribute": False,
+             "param_type": "string", "source": "pyri"},
+        ]  # fmt: skip
+        self.definitions = {"kind": [{"category": "kind", "name": "joint_pose", "doc": "", "param_type": "none"}]}
+        self.current = "sim"
+        self.config_values = {}
+
+    def get_value(self, device, name, configuration):
+        value, info = self.store.get_variable(device, name)
+        if configuration:
+            if (name, configuration) not in self.config_values:
+                raise StoreError(
+                    f"tech.pyri.variable_storage.VariableConfigurationValueNotFound: no value for {configuration}"
+                )
+            return self.config_values[(name, configuration)], info
+        return value, info
+
+    def set_simple_value(self, device, name, value, configuration):
+        _, info = self.store.get_variable(device, name)
+        if info.datatype not in ("double", "double[]", "string"):
+            raise StoreError(f"{name} is a {info.datatype}: only strings, bools, numbers and their arrays")
+        if configuration:
+            self.config_values[(name, configuration)] = value
+        else:
+            self.store.put(device, name, value, info.tags, info.datatype, info.doc)
+
+    def variable_configurations(self, device, name):
+        return sorted(c for n, c in self.config_values if n == name)
+
+    def tag_values(self, filter, category):
+        counts = {}
+        for (device, _), (_, info) in self.store.vars.items():
+            if device != filter.get("device"):
+                continue
+            for t in info.tags:
+                c, _, rest = t.partition(":")
+                if c == category:
+                    n = rest.split("=")[0]
+                    counts[n] = counts.get(n, 0) + 1
+        return counts
+
+    def bundle_members(self, device, bundle):
+        ret = []
+        for (d, name), (_, info) in self.store.vars.items():
+            for t in info.tags:
+                if d == device and (t == f"bundle:{bundle}" or t.startswith(f"bundle:{bundle}=")):
+                    ret.append({"name": name, "key": t.partition("=")[2]})
+        return sorted(ret, key=lambda m: m["key"])
+
+    def tag_categories(self):
+        return self.categories
+
+    def tag_definitions(self, category):
+        return self.definitions.get(category, [])
+
+    def update_tags(self, device, name, remove, add):
+        value, info = self.store.get_variable(device, name)
+        for t in add:
+            c, _, n = t.partition(":")
+            defined = [d["name"] for d in self.definitions.get(c, [])]
+            if c == "kind" and n not in defined:
+                raise StoreError(f"tech.pyri.variable_storage.VariableTagNotDefined: {t} is not defined")
+        tags = [t for t in info.tags if t not in remove] + [t for t in add if t not in info.tags]
+        self.store.put(device, name, value, tags, info.datatype, info.doc)
+
+    def add_tag_definition(self, category, name, doc, param_type):
+        self.definitions.setdefault(category, []).append(
+            {"category": category, "name": name, "doc": doc, "param_type": param_type}
+        )
+
+    def configurations(self):
+        return [{"name": n, "doc": "", "is_current": n == self.current} for n in ("real", "sim")]
+
+    def set_current_configuration(self, name):
+        self.current = name
+
+    def devices(self):
+        return [
+            {"nickname": "robot", "device": "sim_robot", "status": "ready", "display_flags": ["enabled"], "tags": []},
+            {"nickname": "variable_storage", "device": "pyri_variable_storage", "status": "ready",
+             "display_flags": [], "tags": ["display:quiet"]},
+            {"nickname": "raw", "device": "", "status": "connected", "display_flags": [], "tags": []},
+        ] + [
+            {"nickname": n, "device": d, "status": "connected", "display_flags": [], "tags": []}
+            for n, d in getattr(self, "added", {}).items()
+        ]  # fmt: skip
+
+    def detected(self, services):
+        def entry(device, service, model, tags=(), added_as=()):
+            return {"device": device, "node": "node1", "service_name": service, "manufacturer": "acme",
+                    "model": model, "serial_number": "", "user_description": "", "urls": [f"rr+tcp://h:1?service={service}"],
+                    "root_object_type": "x.Robot", "implements": ["com.robotraconteur.device.Device"],
+                    "is_device": bool(device), "tags": list(tags), "quiet": "pyri.quiet" in tags,
+                    "added_as": list(added_as)}  # fmt: skip
+
+        ret = [
+            entry("sim_robot|aa", "robot", "sim arm", added_as=["robot"]),
+            entry("sim_camera|bb", "camera", "sim cam"),
+            entry("pyri_sandbox|cc", "sandbox", "sandbox", tags=["pyri.quiet"]),
+        ]
+        if services:
+            ret.append(entry("", "raw_counter", ""))
+        return ret
+
+    def check_service_url(self, url):
+        if "bad" in url:
+            raise StoreError("Could not connect to " + url)
+        return {"info": {"service_name": "s"}, "is_device": False, "discovered": False, "warnings": []}
+
+    def add_device(self, nickname, device, node, service_name, url, associated_devices, replace):
+        self.added = getattr(self, "added", {})
+        self.add_calls = getattr(self, "add_calls", []) + [(nickname, device, node, service_name, url, replace)]
+        self.added[nickname] = device or service_name or ""
+
+    def remove_device(self, nickname):
+        self.removed = getattr(self, "removed", []) + [nickname]
+
+    def device_info(self, nickname):
+        return {"nickname": nickname, "device_info": {"device": {"name": nickname}}}
 
 
 def pytest_collection_modifyitems(items):
@@ -205,3 +493,13 @@ def store():
 @pytest.fixture
 def sandbox(store):
     return FakeSandbox(store)
+
+
+@pytest.fixture
+def program_master(store):
+    return FakeProgramMaster(store)
+
+
+@pytest.fixture
+def system(store):
+    return FakeSystem(store)
