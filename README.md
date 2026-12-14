@@ -134,6 +134,9 @@ image the client sees, scaled down to `max_size`) and `vision.capture_image` (cl
 global, with the system state). A client subtool's result can hold images (`McpImage`): they are sent as image content
 after the JSON, which has `{"image": n}` in their place.
 
+pyri-mcp has no "hold to move" confirmation for jogs: the robot controller should have an enabling switch for jogs,
+held by a person who watches the robot, as with any jog. The speed cap and stop don't replace it.
+
 When the client cancels a call that runs or moves something (`run_procedure`, `plugin_action`, `plugin_read`,
 `get_plugin_action`), the run or jog is stopped, so the robot stops.
 
