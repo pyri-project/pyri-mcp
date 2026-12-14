@@ -23,7 +23,7 @@ jobs:
         python -m pip install pre-commit
         pre-commit run --all-files --show-diff-on-failure
 
-  # The unit tests, with a fake variable storage. pyri-common comes from pyri-core's master, until 0.5 is on PyPI.
+  # The unit tests, with a fake variable storage. pyri-common comes from pyri-core, until 0.5 is on PyPI.
   # The integration tests (pyri-integration-tests, tests/test_mcp.py) run the server against the real services.
   test:
     strategy:
@@ -34,10 +34,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/checkout@v4
-      with:
-        repository: pyri-project/pyri-core
-        path: pyri-core
+    # pyri-core's branch of the same name if it has one (so changes that span both repositories test together),
+    # otherwise master
+    - name: Check out pyri-core
+      shell: bash
+      env:
+        BRANCH: ${{ github.head_ref || github.ref_name }}
+      run: |
+        git clone -q --depth 1 --branch "$BRANCH" https://github.com/pyri-project/pyri-core pyri-core 2>/dev/null \
+          || git clone -q --depth 1 https://github.com/pyri-project/pyri-core pyri-core
+        echo "pyri-core: $(git -C pyri-core rev-parse --abbrev-ref HEAD) $(git -C pyri-core log -1 --format='%h %s')"
     - uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
