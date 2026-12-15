@@ -15,7 +15,7 @@ from pydantic import Field
 
 from . import sandbox_functions
 from .debug import DEFAULT_WAIT, DebugTools
-from pyri.plugins.mcp_tools import McpBackgroundAction
+from pyri.plugins.tools import BackgroundAction
 
 from .plugin_tools import (
     DEFAULT_SUBTOOL_WAIT,
@@ -129,7 +129,7 @@ def create_server(
     devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
     the resources changed (without it, the resources can be read, not subscribed to). debugger: a
     pyri.mcp.debug.Debugger, for the debugging tools. plugin_tools: the plugins' subtools by full name (default: the
-    installed plugins', from pyri.plugins.mcp_tools). plugin_context: the McpToolContext of client subtools.
+    installed plugins', from pyri.plugins.tools). plugin_context: the ToolContext of client subtools.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -145,9 +145,9 @@ def create_server(
     system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
     debug_tools = DebugTools(store, debugger)
     if plugin_tools is None:
-        from pyri.plugins.mcp_tools import get_all_mcp_tools
+        from pyri.plugins.tools import get_all_tools
 
-        plugin_tools = get_all_mcp_tools()
+        plugin_tools = get_all_tools()
     allowed_kinds = {"read", "stop"}
     if allow_run or not read_only:
         allowed_kinds.add("run")
@@ -158,7 +158,7 @@ def create_server(
         plugin_context,
         allowed_kinds,
         system_tools.check_program_stopped,
-        sandbox.mcp_tools if sandbox is not None else None,
+        sandbox.tools if sandbox is not None else None,
     )
     # The sandbox subtool runs still going when their call returned, by run number: get_plugin_action follows them
     subtool_runs = {}
@@ -519,7 +519,7 @@ def create_server(
         return ret
 
     def with_images(ret):
-        """ret, or, if it holds images (McpImage), a result with them as image content after the JSON"""
+        """ret, or, if it holds images (ToolImage), a result with them as image content after the JSON"""
         images = []
         data = split_images(ret, images)
         if not images:
@@ -573,7 +573,7 @@ def create_server(
             if s.kind != "read":
                 check_no_client_action(f"run {name}")
             try:
-                sandbox_run = await asyncio.to_thread(sb.start_mcp_tool, name, args)
+                sandbox_run = await asyncio.to_thread(sb.start_tool, name, args)
             except StoreError as e:
                 raise ToolError(str(e)) from e
             finished = await follow_run(sandbox_run, wait)
@@ -592,7 +592,7 @@ def create_server(
         except Exception as e:
             message = getattr(e, "message", None) or str(e)
             raise ToolError(f"{name} failed: {type(e).__name__}: {message}") from e
-        if isinstance(result, McpBackgroundAction):
+        if isinstance(result, BackgroundAction):
             if s.kind == "run":
                 # Checked again: another call may have started one meanwhile
                 check_no_client_action(f"run {name}")

@@ -1,7 +1,7 @@
 """Subtools: listing them, checking their arguments and running them.
 
-Plugins such as pyri-robotics give subtools (the pyri.plugins.mcp_tools plugin type), named "<prefix>.<name>", and user
-modules give subtools named "<module>.<name>" (@mcp_tool). The server lists them with list_plugin_tools and runs them
+Plugins such as pyri-robotics give subtools (the pyri.plugins.tools plugin type), named "<prefix>.<name>", and user
+modules give subtools named "<module>.<name>" (@tool). The server lists them with list_plugin_tools and runs them
 with plugin_read and plugin_action, instead of adding each one to its tool list. Client subtools run in this process;
 the others run in the sandbox, which lists them."""
 
@@ -10,9 +10,9 @@ import logging
 import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from pyri.plugins.mcp_tools import McpBackgroundAction, McpImage, McpTool, McpToolContext
-from pyri.util import mcp_schema
-from pyri.util.mcp_schema import json_value  # noqa: F401  (re-exported)
+from pyri.plugins.tools import BackgroundAction, ToolImage, PyriTool, ToolContext
+from pyri.util import tool_schema
+from pyri.util.tool_schema import json_value  # noqa: F401  (re-exported)
 
 log = logging.getLogger(__name__)
 
@@ -27,8 +27,8 @@ class SubtoolError(Exception):
 
 
 def result_value(value: Any) -> Any:
-    """A client subtool's result as JSON data, keeping its McpImage values (see split_images)"""
-    if isinstance(value, McpImage):
+    """A client subtool's result as JSON data, keeping its ToolImage values (see split_images)"""
+    if isinstance(value, ToolImage):
         return value
     if isinstance(value, dict):
         return {str(k): result_value(v) for k, v in value.items()}
@@ -37,9 +37,9 @@ def result_value(value: Any) -> Any:
     return json_value(value)
 
 
-def split_images(value: Any, images: List[McpImage]) -> Any:
-    """value with each McpImage replaced by {"image": n, "mime_type": ...} (n from 1), appending them to images"""
-    if isinstance(value, McpImage):
+def split_images(value: Any, images: List[ToolImage]) -> Any:
+    """value with each ToolImage replaced by {"image": n, "mime_type": ...} (n from 1), appending them to images"""
+    if isinstance(value, ToolImage):
         images.append(value)
         return {"image": len(images), "mime_type": value.mime_type}
     if isinstance(value, dict):
@@ -55,7 +55,7 @@ def _summary(doc: str) -> str:
 
 class Subtool:
     """A subtool: a client subtool of a plugin installed here (function set), or a subtool the sandbox runs (a
-    plugin's or a user module's, from its getf_mcp_tools)"""
+    plugin's or a user module's, from its getf_tools)"""
 
     def __init__(
         self,
@@ -78,16 +78,16 @@ class Subtool:
         self.module = module
 
     @classmethod
-    def from_plugin(cls, name: str, tool: McpTool) -> "Subtool":
-        """A client subtool of a plugin installed with pyri-mcp. Its first argument is the McpToolContext. It returns
-        JSON data, or an McpBackgroundAction."""
-        mcp_schema.function_parameters(tool.function, skip_first=True)
+    def from_plugin(cls, name: str, tool: PyriTool) -> "Subtool":
+        """A client subtool of a plugin installed with pyri-mcp. Its first argument is the ToolContext. It returns
+        JSON data, or an BackgroundAction."""
+        tool_schema.function_parameters(tool.function, skip_first=True)
         return cls(
             name,
             tool.kind,
             "client",
             inspect.getdoc(tool.function) or "",
-            mcp_schema.function_schema(tool.function, skip_first=True),
+            tool_schema.function_schema(tool.function, skip_first=True),
             function=tool.function,
         )
 
@@ -116,8 +116,8 @@ class Subtool:
                 raise SubtoolError(f"Bad arguments for {self.name}: they must be an object")
             return dict(arguments or {})
         try:
-            return mcp_schema.bind_arguments(self.function, arguments, skip_first=True)
-        except mcp_schema.ArgumentError as e:
+            return tool_schema.bind_arguments(self.function, arguments, skip_first=True)
+        except tool_schema.ArgumentError as e:
             raise SubtoolError(f"Bad arguments for {self.name}: {e}") from e
 
     def entry(self, full: bool = True) -> dict:
@@ -136,16 +136,16 @@ class PluginTools:
     """The subtools, as the server's flags allow them: the client subtools of the plugins installed here, and the
     subtools the sandbox runs, which it lists (asked each time, so a user module's new subtools appear at once).
 
-    tools: the installed plugins' subtools by full name, from get_all_mcp_tools(); only the client ones are used.
-    context: the McpToolContext given to client subtools. allowed_kinds: the kinds the server's flags allow.
+    tools: the installed plugins' subtools by full name, from get_all_tools(); only the client ones are used.
+    context: the ToolContext given to client subtools. allowed_kinds: the kinds the server's flags allow.
     check_program_stopped(what): raises if the main program is running, else returns an optional warning (for run and
-    write subtools). sandbox_tools(): the sandbox's getf_mcp_tools() entries; it raises if the sandbox can't be
+    write subtools). sandbox_tools(): the sandbox's getf_tools() entries; it raises if the sandbox can't be
     reached."""
 
     def __init__(
         self,
-        tools: Dict[str, McpTool],
-        context: Optional[McpToolContext],
+        tools: Dict[str, PyriTool],
+        context: Optional[ToolContext],
         allowed_kinds: Iterable[str],
         check_program_stopped: Optional[Callable[[str], Optional[str]]] = None,
         sandbox_tools: Optional[Callable[[], List[dict]]] = None,
@@ -227,12 +227,12 @@ class PluginTools:
         return s
 
     def run_client(self, s: Subtool, arguments: Dict[str, Any]) -> Any:
-        """Run a client subtool (in this thread) and return its result as JSON data, or the McpBackgroundAction it
+        """Run a client subtool (in this thread) and return its result as JSON data, or the BackgroundAction it
         returned"""
         if self._context is None:
             raise SubtoolError("pyri-mcp has no connection to PyRI for plugin subtools")
         result = s.function(self._context, **arguments)
-        if isinstance(result, McpBackgroundAction):
+        if isinstance(result, BackgroundAction):
             return result
         try:
             return result_value(result)
@@ -251,9 +251,9 @@ class PluginTools:
 
 
 class ClientAction:
-    """A client subtool's McpBackgroundAction, running in a thread of its own. Thread-safe."""
+    """A client subtool's BackgroundAction, running in a thread of its own. Thread-safe."""
 
-    def __init__(self, name: str, action_id: str, action: McpBackgroundAction):
+    def __init__(self, name: str, action_id: str, action: BackgroundAction):
         self.name = name
         self.action_id = action_id
         self._action = action
@@ -315,8 +315,8 @@ class ClientAction:
         return {"status": "stopped" if self._stopped else "success", "result": self._result, "error": None}
 
 
-class ConnectionContext(McpToolContext):
-    """The McpToolContext of client subtools: the devices through pyri-mcp's device manager connection"""
+class ConnectionContext(ToolContext):
+    """The ToolContext of client subtools: the devices through pyri-mcp's device manager connection"""
 
     def __init__(self, connection, max_jog_speed: float = 25.0):
         self._connection = connection

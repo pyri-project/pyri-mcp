@@ -137,7 +137,7 @@ class FakeSandbox:
         # Runs wait until last_run.release is set (or they are aborted)
         self.block_runs = False
         self.last_run = None
-        # The sandbox's MCP subtools (getf_mcp_tools), and their results by name
+        # The sandbox's MCP subtools (getf_tools), and their results by name
         self.sandbox_subtools = []
         self.subtool_results = {}
         from pyri.mcp.sandbox import OutputBuffer
@@ -209,11 +209,11 @@ class FakeSandbox:
         self.last_run = FakeRun(self.run_result, run_number=len(self.runs), block=self.block_runs)
         return self.last_run
 
-    def mcp_tools(self):
+    def tools(self):
         self._check()
         return list(self.sandbox_subtools)
 
-    def start_mcp_tool(self, name, arguments):
+    def start_tool(self, name, arguments):
         self._check()
         self.runs.append((name, dict(arguments)))
         result = self.subtool_results.get(name, {"status": "success", "value": "null", "printed": [], "error": None})

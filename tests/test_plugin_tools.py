@@ -10,7 +10,7 @@ from mcp import Client
 
 from pyri.mcp.plugin_tools import PluginTools, Subtool, SubtoolError, json_value
 from pyri.mcp.server import create_server
-from pyri.plugins.mcp_tools import McpTool, McpToolContext
+from pyri.plugins.tools import PyriTool, ToolContext
 
 
 def _result(r):
@@ -23,7 +23,7 @@ def _error(r):
     return r.content[0].text
 
 
-class FakeContext(McpToolContext):
+class FakeContext(ToolContext):
     def __init__(self):
         self.devices = {"robot": {"q": np.array([0.1, 0.2])}}
         self.calls = []
@@ -63,11 +63,11 @@ def move(joint_position: List[float], speed: Optional[float] = None) -> None:
 
 
 TOOLS = {
-    "robotics.get_state": McpTool("get_state", get_state, "read", "client"),
-    "robotics.jog_to": McpTool("jog_to", jog_to, "run", "client"),
-    "robotics.stop": McpTool("stop", stop, "stop", "client"),
-    "robotics.move": McpTool("move", move, "run", "sandbox"),
-    "vision.save": McpTool("save", save, "write", "client"),
+    "robotics.get_state": PyriTool("get_state", get_state, "read", "client"),
+    "robotics.jog_to": PyriTool("jog_to", jog_to, "run", "client"),
+    "robotics.stop": PyriTool("stop", stop, "stop", "client"),
+    "robotics.move": PyriTool("move", move, "run", "sandbox"),
+    "vision.save": PyriTool("save", save, "write", "client"),
 }
 
 
@@ -99,8 +99,8 @@ def test_bad_subtools_are_reported():
 
     p = PluginTools(
         {
-            "a.no_context": McpTool("no_context", no_context, "read", "client"),
-            "a.var_args": McpTool("var_args", var_args, "read", "client"),
+            "a.no_context": PyriTool("no_context", no_context, "read", "client"),
+            "a.var_args": PyriTool("var_args", var_args, "read", "client"),
         },
         FakeContext(),
         {"read"},
@@ -368,7 +368,7 @@ class Jog:
 
     def tool(self, ctx, target: float, fail: bool = False):
         """Jog somewhere"""
-        from pyri.plugins.mcp_tools import McpBackgroundAction
+        from pyri.plugins.tools import BackgroundAction
 
         self.started.append(target)
 
@@ -384,7 +384,7 @@ class Jog:
             self.stopped.set()
             self.release.set()
 
-        return McpBackgroundAction(run, stop, lambda: {"moving_to": target})
+        return BackgroundAction(run, stop, lambda: {"moving_to": target})
 
 
 class FakeDebugger:
@@ -403,7 +403,7 @@ def jog():
 @pytest.fixture
 def jog_server(store, sandbox, tmp_path, ctx, jog):
     tools = dict(TOOLS)
-    tools["robotics.jog"] = McpTool("jog", jog.tool, "run", "client")
+    tools["robotics.jog"] = PyriTool("jog", jog.tool, "run", "client")
     sandbox.sandbox_subtools = list(SANDBOX_SUBTOOLS)
     debugger = FakeDebugger()
     server = create_server(store, tmp_path / "c", sandbox, plugin_tools=tools, plugin_context=ctx, debugger=debugger)
@@ -489,7 +489,7 @@ async def test_cancel_stops_client_action(jog_server, jog):
 
 
 def test_stop_client_actions_on_close(store, tmp_path, ctx, jog):
-    tools = {"robotics.jog": McpTool("jog", jog.tool, "run", "client")}
+    tools = {"robotics.jog": PyriTool("jog", jog.tool, "run", "client")}
     server = create_server(store, tmp_path / "c", plugin_tools=tools, plugin_context=ctx)
     assert server.stop_client_actions() == []
 
@@ -503,7 +503,7 @@ def test_connection_context_max_jog_speed():
 
 def test_client_action_aborted_elsewhere_is_stopped():
     from pyri.mcp.plugin_tools import ClientAction
-    from pyri.plugins.mcp_tools import McpBackgroundAction
+    from pyri.plugins.tools import BackgroundAction
 
     class OperationAbortedException(Exception):
         pass
@@ -511,7 +511,7 @@ def test_client_action_aborted_elsewhere_is_stopped():
     def run():
         raise OperationAbortedException("Operation interrupted by new jog command")
 
-    a = ClientAction("robotics.jog", "action-1", McpBackgroundAction(run, lambda: None))
+    a = ClientAction("robotics.jog", "action-1", BackgroundAction(run, lambda: None))
     assert a.wait(5)
     r = a.result()
     assert r["status"] == "stopped" and "interrupted" in r["error"]
@@ -519,15 +519,15 @@ def test_client_action_aborted_elsewhere_is_stopped():
 
 def snapshot(ctx, n: int = 1) -> dict:
     """Images the model sees"""
-    from pyri.plugins.mcp_tools import McpImage
+    from pyri.plugins.tools import ToolImage
 
-    return {"camera": "camera", "frames": [McpImage(b"\xff\xd8\xff" + bytes([i])) for i in range(n)]}
+    return {"camera": "camera", "frames": [ToolImage(b"\xff\xd8\xff" + bytes([i])) for i in range(n)]}
 
 
 async def test_images_in_results(store, tmp_path, ctx):
     import base64
 
-    tools = {"vision.snapshot": McpTool("snapshot", snapshot, "read", "client")}
+    tools = {"vision.snapshot": PyriTool("snapshot", snapshot, "read", "client")}
     server = create_server(store, tmp_path / "c", plugin_tools=tools, plugin_context=ctx)
     async with Client(server) as client:
         r = await client.call_tool("plugin_read", {"tool": "vision.snapshot", "arguments": {"n": 2}})

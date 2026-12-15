@@ -74,7 +74,7 @@ first. Neither works while the main program runs.
 
 Plugins add subtools, named <plugin>.<name>, such as robotics.get_robot_state (a robot's joint positions, end pose,
 command mode and state flags) and robotics.move_joints (a joint move, in degrees). User modules add subtools named
-<module>.<name> with @mcp_tool. list_plugin_tools lists them with their argument schemas. Run read subtools with
+<module>.<name> with @tool. list_plugin_tools lists them with their argument schemas. Run read subtools with
 plugin_read, and run, write and stop subtools with plugin_action. Run subtools can move hardware: ask the user first.
 
 Subtools that run in the sandbox run like a procedure, one at a time, with a run number and output. If one is still
