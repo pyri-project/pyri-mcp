@@ -591,8 +591,6 @@ def create_server(
             warning = "; ".join(w for w in (warning, idle_warning) if w) or None
         try:
             result = await asyncio.to_thread(subtools.run_client, s, args)
-        except PyriError as e:
-            raise ToolError(str(e)) from e
         except Exception as e:
             message = getattr(e, "message", None) or str(e)
             raise ToolError(f"{name} failed: {type(e).__name__}: {message}") from e
