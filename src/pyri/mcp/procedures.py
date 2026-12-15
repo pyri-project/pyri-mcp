@@ -13,56 +13,35 @@ import ast
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from .store import StoreError, VariableNotFound, VariableStore
+from pyri.client.errors import Conflict, PyriError, VariableNotFound
+from pyri.client.procedures import (
+    BLOCKLY_TAG,
+    MODULE_PROCEDURE_RE as _MODULE_PROCEDURE_RE,
+    PROCEDURE_DEVICE,
+    PYRI_TAG,
+    USER_MODULE_DEVICE,
+    USER_MODULE_TAG,
+    check_module_name,
+    check_name,
+    procedure_kind,
+)
+from pyri.client.variables import VariableStore, and_filter
 
-PROCEDURE_DEVICE = "procedure"
-PYRI_TAG = "procedure:pyri"
-BLOCKLY_TAG = "procedure:blockly"
 NEW_PROCEDURE_DOC = "User defined procedure"
-USER_MODULE_DEVICE = "user_module"
-USER_MODULE_TAG = "user_module:python"
 NEW_USER_MODULE_DOC = "User module"
 USER_MODULES_SUBDIR = "user_modules"
 INDEX_FILE = ".pyri-mcp.json"
 
-_NAME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
-_MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
-_MODULE_PROCEDURE_RE = re.compile(r"[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*")
 
-
-class ProcedureError(Exception):
+class ProcedureError(PyriError):
     """A tool can't do what was asked. The message says why, and what to do instead."""
 
 
-class ConflictError(ProcedureError):
+class ConflictError(ProcedureError, Conflict):
     pass
-
-
-def check_name(name: str) -> None:
-    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
-        raise ProcedureError(
-            f"Invalid procedure name {name!r}: it must start with a letter, followed by letters, digits and _"
-        )
-
-
-def check_module_name(name: str) -> None:
-    if not isinstance(name, str) or not _MODULE_NAME_RE.fullmatch(name) or name.endswith("_"):
-        raise ProcedureError(
-            f"Invalid user module name {name!r}: it must start with a lowercase letter, followed by lowercase "
-            "letters, digits and _, and not end with _"
-        )
-
-
-def procedure_kind(tags) -> str:
-    if BLOCKLY_TAG in tags:
-        return "blockly"
-    if PYRI_TAG in tags:
-        return "pyri"
-    return "unknown"
 
 
 def _parse(src: str, path: str):
@@ -90,19 +69,6 @@ def check_module_source(name: str, src: str, path: str = "<user module>") -> Non
 def new_module_source(doc: str) -> str:
     doc = doc.replace('"""', "'''")
     return f'"""{doc}"""\n\nfrom pyri.user_module import procedure, sandbox_function\n'
-
-
-def and_filter(base: dict, user: Optional[dict]) -> dict:
-    if user is None or user == {}:
-        return base
-    if isinstance(user, str):
-        try:
-            user = json.loads(user)
-        except json.JSONDecodeError as e:
-            raise ProcedureError(f"filter is not valid JSON: {e}") from e
-    if not isinstance(user, dict):
-        raise ProcedureError("filter must be a JSON object (a MongoDB-style query)")
-    return {"$and": [base, user]}
 
 
 def _hash(text: str) -> str:
@@ -558,7 +524,7 @@ class Procedures:
             return None
         try:
             return self.sandbox.procedures()
-        except (StoreError, ValueError):
+        except (PyriError, ValueError):
             return None
 
     def diagnostics(self, keep: Callable[[dict], bool] = lambda d: True) -> dict:
@@ -567,7 +533,7 @@ class Procedures:
             return {"diagnostics_unavailable": "pyri-mcp has no connection to the PyRI sandbox"}
         try:
             return {"diagnostics": [d for d in self.sandbox.user_module_diagnostics() if keep(d)]}
-        except (StoreError, ValueError) as e:
+        except (PyriError, ValueError) as e:
             return {"diagnostics_unavailable": f"Could not get the diagnostics from the PyRI sandbox: {e}"}
 
     # --- Procedures
