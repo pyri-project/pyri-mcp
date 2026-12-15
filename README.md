@@ -104,15 +104,15 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `set_breakpoints(name, lines?, blocks?, source_type?)`, `set_exception_breakpoints(filters)`, `clear_breakpoints()` | Breakpoints at lines of a procedure or user module, or at Blockly blocks by tree path (`body[1]`); pause on uncaught or raised errors. They pause every run, the WebUI's and the main program's too. |
 | `get_frame_variables(frame?, path?)` | The variables of a frame of the paused procedure, and the items or attributes of an expandable one. |
 
-Plugins add subtools through the `pyri.plugins.mcp_tools` entry point group (see `pyri.plugins.mcp_tools` in
-pyri-common), and user modules with `@mcp_tool` (see pyri-core's `doc/user_modules.md`). The server lists and runs
+Plugins add subtools through the `pyri.plugins.tools` entry point group (see `pyri.plugins.tools` in
+pyri-common), and user modules with `@tool` (see pyri-core's `doc/user_modules.md`). The server lists and runs
 them through `list_plugin_tools`, `plugin_read` and `plugin_action` instead of adding them to the tool list, so the
 client's tool list doesn't grow with each plugin. Their arguments are checked against a schema made from the
-function's type hints (`pyri.util.mcp_schema`).
+function's type hints (`pyri.util.tool_schema`).
 
 - **Client subtools** run in this server. Only these need their plugin installed where pyri-mcp runs.
 - **Sandbox subtools** (the user modules' and the plugins' robot motions) run in the PyRI sandbox, as a run of their
-  own named `mcp:<tool>`, like a procedure: with a run number and output, stopped by `stop_all` and the WebUI's stop.
+  own named `tool:<tool>`, like a procedure: with a run number and output, stopped by `stop_all` and the WebUI's stop.
   The sandbox lists them, so a user module's new subtools appear at once. Read subtools run with physical actions
   refused: a function marked `@physical_action` (such as `robot_movej`) raises.
 
@@ -131,7 +131,7 @@ pyri-robotics gives:
 
 pyri-vision gives `vision.view_camera` and `vision.view_image` (client, read: a camera's frame or a stored image, as an
 image the client sees, scaled down to `max_size`) and `vision.capture_image` (client, write: a capture saved to a
-global, with the system state). A client subtool's result can hold images (`McpImage`): they are sent as image content
+global, with the system state). A client subtool's result can hold images (`ToolImage`): they are sent as image content
 after the JSON, which has `{"image": n}` in their place.
 
 pyri-mcp has no "hold to move" confirmation for jogs: the robot controller should have an enabling switch for jogs,

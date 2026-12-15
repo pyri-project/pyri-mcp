@@ -44,11 +44,11 @@ class Sandbox(Protocol):
         """Start a procedure. A run that couldn't start is returned failed, with no run number."""
         ...
 
-    def mcp_tools(self) -> List[dict]:
+    def tools(self) -> List[dict]:
         """The MCP subtools that run in the sandbox: [{name, kind, description, input_schema, source, module}]"""
         ...
 
-    def start_mcp_tool(self, name: str, arguments: dict) -> "SandboxRun":
+    def start_tool(self, name: str, arguments: dict) -> "SandboxRun":
         """Start an MCP subtool in the sandbox. A run that couldn't start is returned failed, with no run number."""
         ...
 
@@ -248,7 +248,7 @@ class _OutputReader:
 
 
 class RRSandboxRun:
-    """A run of the sandbox service (execute_procedure or execute_mcp_tool), with its output read while it runs.
+    """A run of the sandbox service (execute_procedure or execute_tool), with its output read while it runs.
     gen: the run's generator, after the first Next (which gave the run number). value_field: the field of the final
     status that has the result. failed_prefix: the start of the error output the sandbox writes when the run fails,
     which has the traceback."""
@@ -462,16 +462,16 @@ class RRSandbox:
             lambda c: c.execute_procedure(name, list(params)),
         )
 
-    def mcp_tools(self) -> List[dict]:
-        return self._json("getf_mcp_tools")
+    def tools(self) -> List[dict]:
+        return self._json("getf_tools")
 
-    def start_mcp_tool(self, name: str, arguments: dict) -> SandboxRun:
+    def start_tool(self, name: str, arguments: dict) -> SandboxRun:
         arguments_json = json.dumps(arguments or {})
         return self._start(
             name,
-            f'MCP subtool "{name}" failed',
+            f'Tool "{name}" failed',
             "result_json",
-            lambda c: c.execute_mcp_tool(name, arguments_json),
+            lambda c: c.execute_tool(name, arguments_json),
         )
 
 
