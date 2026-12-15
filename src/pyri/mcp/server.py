@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
+from pyri.client.database_git import DatabaseGit
 from pyri.client.debug import DEFAULT_WAIT, DebugTools
 from pyri.client.errors import PyriError
 from pyri.client.sandbox import STOP_TIMEOUT, check_procedure_name, params_to_strings, procedure_result
@@ -120,6 +121,7 @@ def create_server(
     debugger=None,
     plugin_tools=None,
     plugin_context=None,
+    git=None,
 ) -> MCPServer:
     """sandbox: a pyri.client.sandbox.Sandbox with start_output and get_output (pyri.mcp.output.OutputSandbox), for
     running procedures, the module procedures, the sandbox functions of the user modules and their diagnostics,
@@ -128,7 +130,8 @@ def create_server(
     devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
     the resources changed (without it, the resources can be read, not subscribed to). debugger: a
     pyri.client.debug.Debugger, for the debugging tools. plugin_tools: the plugins' subtools by full name (default: the
-    installed plugins', from pyri.plugins.tools). plugin_context: the ToolContext of client subtools.
+    installed plugins', from pyri.plugins.tools). plugin_context: the ToolContext of client subtools. git: a
+    pyri.client.database_git.GitService, for the database snapshots in git.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -143,6 +146,7 @@ def create_server(
         )
     system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
     debug_tools = DebugTools(store, debugger)
+    database_git = DatabaseGit(git) if git is not None else None
     if plugin_tools is None:
         from pyri.plugins.tools import get_all_tools
 
@@ -214,6 +218,11 @@ def create_server(
         if sandbox is None:
             raise ToolError("pyri-mcp has no connection to the PyRI sandbox")
         return sandbox
+
+    def need_git():
+        if database_git is None:
+            raise ToolError("pyri-mcp has no connection to the variable storage's git functions")
+        return database_git
 
     def need_program():
         if main_program is None:
@@ -405,6 +414,87 @@ def create_server(
         real robot) and the per-configuration globals' values: ask the user first. Refused while the main program
         runs."""
         return await run(system_tools.set_current_configuration, name)
+
+    # --- Database snapshots in git (the variable storage service's git: the WebUI's Git dialog)
+
+    @tool("read", reads)
+    async def git_status() -> dict:
+        """Whether database snapshots in git can be used: enabled (the service has a git folder), git_found,
+        configured (a remote is set), lfs_found, and message (why not, or "")."""
+        return await run(lambda: need_git().status())
+
+    @tool("read", reads)
+    async def get_git_settings() -> dict:
+        """The settings of the snapshots in git: remote_url, branch, author_name, author_email, token_username, lfs,
+        include_timestamps, and has_token (the token itself can't be read)."""
+        return await run(lambda: need_git().settings())
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    async def set_git_settings(
+        remote_url: Annotated[
+            Optional[str],
+            Field(
+                description='The remote: https://github.com/org/repo.git, a folder on the PyRI computer, or "" for none'
+            ),
+        ] = None,
+        branch: Optional[str] = None,
+        author_name: Optional[str] = None,
+        author_email: Optional[str] = None,
+        token_username: Optional[str] = None,
+        lfs: Annotated[Optional[bool], Field(description="Store images with git LFS")] = None,
+        include_timestamps: Annotated[
+            Optional[bool], Field(description="Write when and by whom each variable was last changed")
+        ] = None,
+    ) -> dict:
+        """Change some git settings; the ones not given are kept. Returns the settings. Ask the user first: the remote
+        receives the cell's whole database. The access token isn't set here: the user sets it in the WebUI's Git
+        dialog or with pyri-cli db git set-token."""
+        changes = dict(
+            remote_url=remote_url,
+            branch=branch,
+            author_name=author_name,
+            author_email=author_email,
+            token_username=token_username,
+            lfs=lfs,
+            include_timestamps=include_timestamps,
+        )
+        return await run(lambda: need_git().configure(**changes))
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+    async def git_snapshot(
+        message: Annotated[str, Field(description="The commit message: what changed")],
+        push: Annotated[bool, Field(description="Push the commit when a remote is set")] = True,
+    ) -> dict:
+        """Snapshot the whole database (procedures, user modules, globals, images, configurations, tags) as a git
+        commit on the PyRI computer, and push it. Returns commit, nothing_to_commit, pushed, and the counts of files
+        added, changed and deleted. Can take a while."""
+        return await run(lambda: need_git().snapshot(message, push))
+
+    @tool("read", observes)
+    async def git_history(
+        count: Annotated[int, Field(description="At most this many commits", ge=1, le=200)] = 20,
+    ) -> list[dict]:
+        """The latest snapshots, newest first, after a fetch: id, message, author, author_email, time, and entries
+        (how many database entries the commit changes)."""
+        return await run(lambda: need_git().history(count))
+
+    @tool("write", writes)
+    async def git_import(
+        commit: Annotated[str, Field(description="The commit's id, or its start (git_history shows them)")],
+        select: Annotated[
+            Optional[list[str]],
+            Field(
+                description="Only these entries: paths or path prefixes (such as globals/ or procedure/pick), or globs"
+            ),
+        ] = None,
+        overwrite: Annotated[bool, Field(description="Replace the entries that differ from the database")] = False,
+        prune: Annotated[bool, Field(description="Delete what the snapshot doesn't have")] = False,
+        dry_run: Annotated[bool, Field(description="Only report what would happen (the default)")] = True,
+    ) -> dict:
+        """Restore entries from a snapshot. By default a dry run: it lists each entry's action (added, changed,
+        unchanged, deleted, skipped, error) and stores nothing. Show the user the plan and ask before running it with
+        dry_run false. Nothing is stored unless ok: an entry has an error, or differs without overwrite."""
+        return await run(lambda: need_git().import_commit(commit, select or (), overwrite, prune, dry_run))
 
     # --- Devices
 

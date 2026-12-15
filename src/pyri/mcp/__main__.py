@@ -73,6 +73,7 @@ def main(argv=None):
     from mcp.server.stdio import stdio_server
 
     from pyri.client.connection import DeviceManagerConnection
+    from pyri.client.database_git import RRGitService
     from pyri.client.debug import RRDebugger
     from pyri.client.program import RRProgramMaster
     from pyri.client.system import RRSystem
@@ -98,6 +99,7 @@ def main(argv=None):
         changes=RRChangeSource(connection),
         debugger=RRDebugger(connection, "pyri-mcp"),
         plugin_context=ConnectionContext(connection, max_jog_speed=args.max_jog_speed),
+        git=RRGitService(connection),
     )
 
     async def serve():

@@ -66,6 +66,9 @@ claude mcp add pyri -- pyri-mcp --device-manager-url "rr+tcp://robot-pc:59902?se
 | `list_bundles(device?, category?)`, `get_bundle(name, device?)` | The bundles (such as image captures and sequences) and their members. |
 | `list_tags(category?)`, `update_tags(name, add?, remove?, device?)`, `define_tag(category, name, doc, param_type?)` | Tag categories and definitions; change a variable's tags; define a tag in an existing category. |
 | `list_configurations()`, `set_current_configuration(name)` | The configurations (such as real and sim); switch the current one, which switches the active devices. Refused while the main program runs. |
+| `git_status()`, `get_git_settings()`, `set_git_settings(remote_url?, branch?, author_name?, author_email?, token_username?, lfs?, include_timestamps?)` | Database snapshots in git, kept by the variable storage service on the PyRI computer (the WebUI's Git dialog): whether they can be used, and the remote, branch and author. The access token isn't set through this server: set it in the WebUI or with `pyri-cli db git set-token`. |
+| `git_snapshot(message, push?)`, `git_history(count?)` | Commit the whole database and push it; list the snapshots, newest first. |
+| `git_import(commit, select?, overwrite?, prune?, dry_run?)` | Restore entries from a snapshot. A dry run unless `dry_run` is false; nothing is stored if an entry has an error, or differs without `overwrite`. |
 | `list_devices(show_quiet?)`, `get_device_info(nickname)` | The active devices with their status, and a device's info. |
 | `find_devices(services?, show_quiet?, query?)` | The devices discovery finds, as the WebUI's Add Device lists them (with `services`, the raw services too), and the nicknames each is already active as. |
 | `check_service_url(url)` | Connect to the service at a URL and describe it, without adding it. |
@@ -271,7 +274,8 @@ procedures without asking: **this lets Claude move the hardware without asking y
 robot (a `sim` configuration), never with a real one.
 
 Never allow `set_current_configuration` without asking: it switches the active devices, for example from the
-simulator to the real robot.
+simulator to the real robot. Nor `git_import` (it replaces stored procedures and globals) or `set_git_settings` (the
+remote receives the whole database).
 
 `stop_all` is always available (also with `--read-only`): it stops every running procedure, and with them the main
 program, and the jogs this server started. A procedure is stopped when it calls a sandbox function: a loop that calls none can't be stopped, so make

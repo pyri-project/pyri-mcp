@@ -276,6 +276,9 @@ def test_output_buffer_drops_old_entries():
 
 
 ALWAYS = {
+    "git_status",
+    "get_git_settings",
+    "git_history",
     "list_procedures",
     "blockly_python",
     "blockly_block_catalog",
