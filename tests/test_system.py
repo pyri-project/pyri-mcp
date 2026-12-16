@@ -4,10 +4,10 @@ import pytest
 from mcp import Client
 
 from pyri.mcp.procedures import ProcedureError, Procedures
-from pyri.mcp.program import file_to_program
+from pyri.client.program import file_to_program
 from pyri.mcp.server import create_server
-from pyri.mcp.store import StoreError
-from pyri.mcp.system import SystemTools
+from pyri.client.errors import PyriError
+from pyri.client.system import SystemTools
 
 
 def _result(r):
@@ -66,15 +66,16 @@ def test_get_and_set_global(tools, store, system):
     r = tools.set_global("pose1", [1, 2], expected_updated_on=g["updated_on"])
     assert r["set"] and r["updated_on"] != g["updated_on"]
     assert store.vars[("globals", "pose1")][0] == [1, 2]
-    with pytest.raises(StoreError, match="changed since"):
+    with pytest.raises(PyriError, match="changed since"):
         tools.set_global("pose1", [3, 4], expected_updated_on=g["updated_on"])
-    with pytest.raises(StoreError, match="no global variable"):
+    with pytest.raises(PyriError, match="no global variable"):
         tools.set_global("missing", 1)
 
     store.put("globals", "big", list(range(20000)), [], datatype="double[]")
-    assert "value_omitted" in tools.get_global("big")
+    assert "value_omitted" in tools.get_global("big", max_value_chars=50000)
+    assert "value_omitted" not in tools.get_global("big")
 
-    with pytest.raises(StoreError, match="VariableConfigurationValueNotFound"):
+    with pytest.raises(PyriError, match="VariableConfigurationValueNotFound"):
         tools.get_global("pose1", "real")
     tools.set_global("pose1", [5, 6], configuration="real")
     assert tools.get_global("pose1", "real")["value"] == [5, 6]
@@ -88,10 +89,10 @@ def test_bundles_and_tags(tools, bundles):
 
     assert "kind" in [c["category"] for c in tools.list_tags()["categories"]]
     assert tools.list_tags("kind")["definitions"][0]["name"] == "joint_pose"
-    with pytest.raises(StoreError, match="no tag category"):
+    with pytest.raises(PyriError, match="no tag category"):
         tools.list_tags("nope")
 
-    with pytest.raises(StoreError, match="define_tag"):
+    with pytest.raises(PyriError, match="define a new tag"):
         tools.update_tags("globals", "count", ["kind:counter"], [])
     tools.define_tag("kind", "counter", "A counter")
     assert tools.update_tags("globals", "count", ["kind:counter"], [])["tags"] == ["kind:counter"]
@@ -101,7 +102,7 @@ def test_bundles_and_tags(tools, bundles):
 def test_configurations(tools, system, program_master):
     assert [c["name"] for c in tools.list_configurations() if c["is_current"]] == ["sim"]
     program_master.flags = ["ready", "running"]
-    with pytest.raises(StoreError, match="running"):
+    with pytest.raises(PyriError, match="running"):
         tools.set_current_configuration("real")
     program_master.flags = ["ready", "stopped"]
     assert tools.set_current_configuration("real") == {"current_configuration": "real"}
@@ -127,13 +128,13 @@ def test_find_devices(tools):
     assert [d["service_name"] for d in tools.find_devices(services=True)["found"]][-1] == "raw_counter"
     assert [d["service_name"] for d in tools.find_devices(query="acme CAM")["found"]] == ["camera"]
     assert tools.check_service_url("rr+tcp://h:1?service=s")["is_device"] is False
-    with pytest.raises(StoreError, match="Could not connect"):
+    with pytest.raises(PyriError, match="Could not connect"):
         tools.check_service_url("rr+tcp://bad")
 
 
 def test_add_and_remove_device(tools, system, program_master):
     r = tools.add_device("camera", device="sim_camera|bb")
-    assert r["nickname"] == "camera" and r["added"] and "list_devices" in r["note"]
+    assert r["nickname"] == "camera" and r["added"] and "list the devices" in r["note"]
     tools.add_device("counter", node="node1", service_name="raw_counter")
     tools.add_device("other", url="rr+tcp://h:2?service=o")
     assert [c[0] for c in system.add_calls] == ["camera", "counter", "other"]
@@ -148,22 +149,22 @@ def test_add_and_remove_device(tools, system, program_master):
         ({"nickname": "robot", "device": "sim_robot|aa"}, "already a device named robot"),
         ({"nickname": "nothing", "device": "a", "replace": True}, "no device named nothing to replace"),
     ):
-        with pytest.raises(StoreError, match=msg):
+        with pytest.raises(PyriError, match=msg):
             tools.add_device(**kwargs)
     tools.add_device("robot", device="sim_robot|aa", replace=True)
     assert system.add_calls[-1][-1] is True
 
     program_master.flags = ["ready", "running"]
-    with pytest.raises(StoreError, match="main program is running"):
+    with pytest.raises(PyriError, match="main program is running"):
         tools.add_device("cam2", device="sim_camera|bb")
-    with pytest.raises(StoreError, match="main program is running"):
+    with pytest.raises(PyriError, match="main program is running"):
         tools.remove_device("camera")
     program_master.flags = ["ready", "stopped"]
 
     assert tools.remove_device("camera") == {"nickname": "camera", "removed": True}
-    with pytest.raises(StoreError, match="no device named nope"):
+    with pytest.raises(PyriError, match="no device named nope"):
         tools.remove_device("nope")
-    with pytest.raises(StoreError, match="quiet: one of PyRI's own services"):
+    with pytest.raises(PyriError, match="quiet: one of PyRI's own services"):
         tools.remove_device("variable_storage")
     tools.remove_device("variable_storage", force=True)
     assert system.removed == ["camera", "variable_storage"]

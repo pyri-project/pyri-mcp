@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from pyri.mcp.procedures import ConflictError, ProcedureError, Procedures, and_filter
+from pyri.client.errors import PyriError
+from pyri.client.variables import and_filter
+from pyri.mcp.procedures import ConflictError, ProcedureError, Procedures
 
 
 @pytest.fixture
@@ -20,7 +22,7 @@ def test_and_filter():
     assert and_filter({"a": 1}, None) == {"a": 1}
     assert and_filter({"a": 1}, {}) == {"a": 1}
     assert and_filter({"a": 1}, '{"b": 2}') == {"$and": [{"a": 1}, {"b": 2}]}
-    with pytest.raises(ProcedureError):
+    with pytest.raises(PyriError):
         and_filter({"a": 1}, "[1]")
 
 
@@ -141,7 +143,7 @@ def test_blockly_refused(procs):
 def test_bad_names(procs, name):
     for fn in (procs.read_procedure, procs.write_procedure, procs.release_procedure):
         # read_procedure tells that a.b is a user module procedure, edited as its module
-        with pytest.raises(ProcedureError, match="Invalid procedure name|read_user_module"):
+        with pytest.raises(PyriError, match="Invalid procedure name|read_user_module"):
             fn(name)
 
 

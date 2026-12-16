@@ -8,7 +8,9 @@ import numpy as np
 import pytest
 from mcp import Client
 
-from pyri.mcp.plugin_tools import PluginTools, Subtool, SubtoolError, json_value
+from pyri.client.errors import PyriError
+from pyri.client.tools import Tool, json_value
+from pyri.mcp.plugin_tools import PluginTools
 from pyri.mcp.server import create_server
 from pyri.plugins.tools import PyriTool, ToolContext
 
@@ -72,21 +74,21 @@ TOOLS = {
 
 
 def test_subtool_schema_and_bind():
-    s = Subtool.from_plugin("robotics.jog_to", TOOLS["robotics.jog_to"])
+    s = Tool.from_plugin("robotics.jog_to", TOOLS["robotics.jog_to"])
     assert s.input_schema["required"] == ["joint_position"]
     assert s.input_schema["properties"]["joint_position"] == {"type": "array", "items": {"type": "number"}}
     assert s.input_schema["additionalProperties"] is False
     assert s.bind({"joint_position": [1, 2]}) == {"joint_position": [1.0, 2.0]}
-    with pytest.raises(SubtoolError, match="joint_position: required"):
+    with pytest.raises(PyriError, match="joint_position: required"):
         s.bind({})
-    with pytest.raises(SubtoolError, match="unknown arguments extra"):
+    with pytest.raises(PyriError, match="unknown arguments extra"):
         s.bind({"joint_position": [1], "extra": 1})
-    with pytest.raises(SubtoolError, match="speed: must be a number, not a string"):
+    with pytest.raises(PyriError, match="speed: must be a number, not a string"):
         s.bind({"joint_position": [1], "speed": "fast"})
     # The sandbox checks its subtools' arguments
-    s = Subtool.from_sandbox({"name": "cell.count", "kind": "read", "input_schema": {"type": "object"}})
+    s = Tool.from_sandbox({"name": "cell.count", "kind": "read", "input_schema": {"type": "object"}})
     assert s.runs_in == "sandbox" and s.bind({"x": 1}) == {"x": 1}
-    with pytest.raises(SubtoolError, match="must be an object"):
+    with pytest.raises(PyriError, match="must be an object"):
         s.bind([1])
 
 
@@ -105,9 +107,9 @@ def test_bad_subtools_are_reported():
         FakeContext(),
         {"read"},
     )
-    assert p.subtools == {}
+    assert p.tools == {}
     assert "first parameter must be the context" in p.errors["a.no_context"]
-    with pytest.raises(SubtoolError, match="could not be loaded: .*args and"):
+    with pytest.raises(PyriError, match="could not be loaded: .*args and"):
         p.get("a.var_args", ["read"])
 
 
@@ -495,14 +497,14 @@ def test_stop_client_actions_on_close(store, tmp_path, ctx, jog):
 
 
 def test_connection_context_max_jog_speed():
-    from pyri.mcp.plugin_tools import ConnectionContext
+    from pyri.client.tools import ConnectionContext
 
     assert ConnectionContext(None).max_jog_speed == 25.0
     assert ConnectionContext(None, max_jog_speed=40).max_jog_speed == 40.0
 
 
 def test_client_action_aborted_elsewhere_is_stopped():
-    from pyri.mcp.plugin_tools import ClientAction
+    from pyri.client.tools import ClientAction
     from pyri.plugins.tools import BackgroundAction
 
     class OperationAbortedException(Exception):

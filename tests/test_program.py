@@ -4,14 +4,14 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from pyri.mcp.program import (
+from pyri.client.program import (
     ProgramError,
     file_to_program,
     parse_program_file,
     program_to_file,
     same_program,
 )
-from pyri.mcp.sandbox import OutputBuffer
+from pyri.mcp.output import OutputBuffer
 from pyri.mcp.server import create_server
 
 PROGRAM_FILE = """\
@@ -276,6 +276,9 @@ def test_output_buffer_drops_old_entries():
 
 
 ALWAYS = {
+    "git_status",
+    "get_git_settings",
+    "git_history",
     "list_procedures",
     "blockly_python",
     "blockly_block_catalog",

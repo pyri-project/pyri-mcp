@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from pyri.client.errors import PyriError
 from pyri.mcp.procedures import ConflictError, ProcedureError, Procedures, new_module_source
 
 CELL_SRC = '"""Cell"""\nfrom pyri.user_module import procedure\n\n@procedure\ndef go(n: int):\n    pass\n'
@@ -156,9 +157,9 @@ def test_delete_user_module(procs, store):
 @pytest.mark.parametrize("name", ["Cell", "1a", "a-b", "", "a/b", "../x", "cell_", "a.b"])
 def test_bad_module_names(procs, name):
     for fn in (procs.read_user_module, procs.write_user_module, procs.release_user_module, procs.create_user_module):
-        with pytest.raises(ProcedureError, match="Invalid user module name"):
+        with pytest.raises(PyriError, match="Invalid user module name"):
             fn(name)
-    with pytest.raises(ProcedureError, match="Invalid user module name"):
+    with pytest.raises(PyriError, match="Invalid user module name"):
         procs.rename_user_module("cell", name)
 
 

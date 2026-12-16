@@ -3,8 +3,8 @@ import json
 import pytest
 from mcp import Client
 
-from pyri.mcp.debug import DebugTools
-from pyri.mcp.procedures import ProcedureError
+from pyri.client.debug import DebugTools
+from pyri.client.errors import PyriError
 from pyri.mcp.server import create_server
 
 BLOCKLY = {
@@ -140,9 +140,9 @@ def test_step_and_continue(tools, debugger):
     s = tools.debug_continue()
     assert s["run_state"] == "completed"
     assert s["result"] == {"status": "success", "result_code": "SUCCESS", "printed": ["hi"]}
-    with pytest.raises(ProcedureError, match="No procedure is paused"):
+    with pytest.raises(PyriError, match="No procedure is paused"):
         tools.debug_step()
-    with pytest.raises(ProcedureError, match="Unknown step kind"):
+    with pytest.raises(PyriError, match="Unknown step kind"):
         tools.debug_step("sideways")
 
 
@@ -158,9 +158,9 @@ def test_breakpoints_lines(tools, debugger):
 
 
 def test_blockly_paths(tools, debugger):
-    with pytest.raises(ProcedureError, match=r"No block at body\[7\] in bly. Its blocks: .*body\[1\].text_print"):
+    with pytest.raises(PyriError, match=r"No block at body\[7\] in bly. Its blocks: .*body\[1\].text_print"):
         tools.set_breakpoints("bly", blocks=["body[7]"])
-    with pytest.raises(ProcedureError, match="isn't a stored Blockly procedure"):
+    with pytest.raises(PyriError, match="isn't a stored Blockly procedure"):
         tools.set_breakpoints("hello", blocks=["body[0]"])
     tools.set_breakpoints("bly", blocks=["body[1]"])
     assert debugger.breakpoints["bly"] == ([], ["p2"])
@@ -178,21 +178,21 @@ def test_blockly_paths(tools, debugger):
 def test_refusals(tools, debugger):
     debugger.supported = False
     debugger.state = debugger._state("idle")
-    with pytest.raises(ProcedureError, match="can't debug"):
+    with pytest.raises(PyriError, match="can't debug"):
         tools.debug_procedure("hello", [])
     debugger.supported = True
     debugger.state = debugger._state("running")
-    with pytest.raises(ProcedureError, match="stop it first"):
+    with pytest.raises(PyriError, match="stop it first"):
         tools.debug_procedure("hello", [])
     s = tools.debug_pause()
     assert s["pause_reason"] == "pause"
     debugger.state = debugger._state("idle")
-    with pytest.raises(ProcedureError, match="No procedure is running"):
+    with pytest.raises(PyriError, match="No procedure is running"):
         tools.debug_pause()
-    with pytest.raises(ProcedureError, match="Unknown exception filters"):
+    with pytest.raises(PyriError, match="Unknown exception filters"):
         tools.set_exception_breakpoints(["sometimes"])
     assert DebugTools(None, None).debugger is None
-    with pytest.raises(ProcedureError, match="no connection"):
+    with pytest.raises(PyriError, match="no connection"):
         DebugTools(None, None).get_execution_state()
 
 

@@ -15,7 +15,7 @@ from .procedures import (
     check_name,
     procedure_kind,
 )
-from .store import StoreError, VariableNotFound
+from pyri.client.errors import PyriError as StoreError, VariableNotFound
 
 HEADER = """\
 # A PyRI Blockly procedure, as a tree (pyri-mcp). A block is {type: {FIELD: value, INPUT: block, STATEMENTS: [blocks]}}:

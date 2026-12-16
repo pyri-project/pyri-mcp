@@ -70,6 +70,14 @@ aren't devices); add_device(nickname, device=...) adds one to the current config
 or by url (check_service_url first). remove_device removes one: the procedures that use it then fail, so ask the user
 first. Neither works while the main program runs.
 
+## Database snapshots in git
+
+The whole database (procedures, user modules, globals, images, configurations, tags) can be committed to git on the
+PyRI computer and pushed to a remote. git_status says whether it can be used; get_git_settings and set_git_settings
+the remote, branch and author (ask the user before changing the remote; the token is set by the user, not here).
+git_snapshot commits and pushes; git_history lists the snapshots. git_import restores entries from one: it is a dry
+run by default, so show the user the plan and ask before importing with dry_run false.
+
 ## Plugin subtools
 
 Plugins add subtools, named <plugin>.<name>, such as robotics.get_robot_state (a robot's joint positions, end pose,
@@ -102,7 +110,8 @@ says otherwise (some take degrees, and say so in their name or doc).
 - stop_all stops every running procedure, and with it the main program: call it first if anything goes wrong.
 - run_procedure has a timeout (default 60 s): the run is stopped when it runs out. A loop that calls no sandbox
   function can't be stopped: make loops call sandbox functions, such as time_wait.
-- Don't switch the configuration, delete procedures or overwrite globals without asking the user.
+- Don't switch the configuration, delete procedures, overwrite globals or import from a snapshot without asking the
+  user.
 
 ## Workflow
 

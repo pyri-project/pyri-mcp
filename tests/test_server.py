@@ -5,7 +5,7 @@ import pytest
 from mcp import Client
 
 from pyri.mcp.server import create_server
-from pyri.mcp.store import datetime_utc_to_iso
+from pyri.client.connection import datetime_utc_to_iso
 
 
 @pytest.fixture
@@ -33,6 +33,12 @@ async def test_tools_and_annotations(server):
     async with Client(server) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert set(tools) == {
+            "git_status",
+            "get_git_settings",
+            "set_git_settings",
+            "git_snapshot",
+            "git_history",
+            "git_import",
             "list_procedures",
             "blockly_python",
             "blockly_block_catalog",

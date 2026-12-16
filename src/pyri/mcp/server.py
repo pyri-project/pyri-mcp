@@ -13,25 +13,21 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
-from . import sandbox_functions
-from .debug import DEFAULT_WAIT, DebugTools
+from pyri.client.database_git import DatabaseGit
+from pyri.client.debug import DEFAULT_WAIT, DebugTools
+from pyri.client.errors import PyriError
+from pyri.client.sandbox import STOP_TIMEOUT, check_procedure_name, params_to_strings, procedure_result
+from pyri.client.system import SystemTools
+from pyri.client.tools import ClientAction
+from pyri.client.variables import VariableStore
 from pyri.plugins.tools import BackgroundAction
 
-from .plugin_tools import (
-    DEFAULT_SUBTOOL_WAIT,
-    MAX_SUBTOOL_WAIT,
-    ClientAction,
-    PluginTools,
-    SubtoolError,
-    split_images,
-)
-from .procedures import ProcedureError, Procedures
-from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
+from . import sandbox_functions
 from .help import HELP, prompt_text
+from .plugin_tools import DEFAULT_SUBTOOL_WAIT, MAX_SUBTOOL_WAIT, PluginTools, split_images
+from .procedures import Procedures
 from .program import MAIN_PROGRAM, MainProgram, ProgramCheckouts
-from .system import SystemTools
-from .sandbox import STOP_TIMEOUT, check_procedure_name, params_to_strings, procedure_result
-from .store import StoreError, VariableStore
+from .resources import ResourceWatcher, all_resource_uris, make_watching_bus
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +102,9 @@ Force = Annotated[
 ]
 Discard = Annotated[bool, Field(description="Delete the file even if it has changes not written to PyRI")]
 
+# A get_global value longer than this, as JSON, is left out: an image would fill the conversation
+MAX_VALUE_CHARS = 50000
+
 DEFAULT_RUN_TIMEOUT = 60.0
 MAX_RUN_TIMEOUT = 3600.0
 
@@ -122,14 +121,17 @@ def create_server(
     debugger=None,
     plugin_tools=None,
     plugin_context=None,
+    git=None,
 ) -> MCPServer:
-    """sandbox: a pyri.mcp.sandbox.Sandbox, for running procedures, the module procedures, the sandbox functions of
-    the user modules and their diagnostics, stop_all and get_output. program_master: a pyri.mcp.program.ProgramMaster,
-    for the main program. system: a pyri.mcp.system.System, for global values, bundles, tags, configurations and
+    """sandbox: a pyri.client.sandbox.Sandbox with start_output and get_output (pyri.mcp.output.OutputSandbox), for
+    running procedures, the module procedures, the sandbox functions of the user modules and their diagnostics,
+    stop_all and get_output. program_master: a pyri.client.program.ProgramMaster, for the main program. system: a
+    pyri.client.system.System, for global values, bundles, tags, configurations and
     devices. Without them, those tools fail. changes: a pyri.mcp.resources.ChangeSource, for the notifications that
     the resources changed (without it, the resources can be read, not subscribed to). debugger: a
-    pyri.mcp.debug.Debugger, for the debugging tools. plugin_tools: the plugins' subtools by full name (default: the
-    installed plugins', from pyri.plugins.tools). plugin_context: the ToolContext of client subtools.
+    pyri.client.debug.Debugger, for the debugging tools. plugin_tools: the plugins' subtools by full name (default: the
+    installed plugins', from pyri.plugins.tools). plugin_context: the ToolContext of client subtools. git: a
+    pyri.client.database_git.GitService, for the database snapshots in git.
 
     read_only: register only the tools that don't change PyRI (listing, reading, checkouts, state, output) and the
     ones that stop (stop_all, stop_program, pause_program). allow_run: with read_only, also the tools that run
@@ -144,6 +146,7 @@ def create_server(
         )
     system_tools = SystemTools(store, system, program_master.state if program_master is not None else None)
     debug_tools = DebugTools(store, debugger)
+    database_git = DatabaseGit(git) if git is not None else None
     if plugin_tools is None:
         from pyri.plugins.tools import get_all_tools
 
@@ -185,7 +188,7 @@ def create_server(
             return None
         try:
             state = debugger.execution_state()
-        except StoreError as e:
+        except PyriError as e:
             return f"The sandbox wasn't reached, so pyri-mcp couldn't check that nothing runs there: {e}"
         if state["run_state"] in ("running", "paused"):
             raise ToolError(
@@ -216,6 +219,11 @@ def create_server(
             raise ToolError("pyri-mcp has no connection to the PyRI sandbox")
         return sandbox
 
+    def need_git():
+        if database_git is None:
+            raise ToolError("pyri-mcp has no connection to the variable storage's git functions")
+        return database_git
+
     def need_program():
         if main_program is None:
             raise ToolError("pyri-mcp has no connection to the PyRI program master")
@@ -225,7 +233,7 @@ def create_server(
         """Run a blocking call in a thread, not waiting for the other tools: stopping must work while they run"""
         try:
             return await asyncio.to_thread(fn, *args)
-        except (ProcedureError, StoreError) as e:
+        except PyriError as e:
             raise ToolError(str(e)) from e
 
     async def run(fn, *args):
@@ -233,7 +241,7 @@ def create_server(
         async with lock:
             try:
                 return await asyncio.to_thread(fn, *args)
-            except (ProcedureError, StoreError) as e:
+            except PyriError as e:
                 raise ToolError(str(e)) from e
 
     async def follow_run(sandbox_run, wait):
@@ -299,7 +307,7 @@ def create_server(
     ) -> dict:
         """Read a global variable: its value as JSON (numbers in radians and meters; structures as objects) with its
         info and updated_on. A value too large to return (such as an image) is left out."""
-        return await run(system_tools.get_global, name, configuration)
+        return await run(system_tools.get_global, name, configuration, MAX_VALUE_CHARS)
 
     @tool("write", writes)
     async def set_global(
@@ -374,7 +382,12 @@ def create_server(
     ) -> dict:
         """Add and remove a variable's tags, in one change. A tag of a category whose names are not open must be
         defined first (define_tag)."""
-        return await run(system_tools.update_tags, device, name, add, remove)
+        try:
+            return await run(system_tools.update_tags, device, name, add, remove)
+        except ToolError as e:
+            if "VariableTagNotDefined" in str(e):
+                raise ToolError(f"{e}. list_tags lists them; define_tag defines a new tag in a category") from e
+            raise
 
     @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
     async def define_tag(
@@ -401,6 +414,87 @@ def create_server(
         real robot) and the per-configuration globals' values: ask the user first. Refused while the main program
         runs."""
         return await run(system_tools.set_current_configuration, name)
+
+    # --- Database snapshots in git (the variable storage service's git: the WebUI's Git dialog)
+
+    @tool("read", reads)
+    async def git_status() -> dict:
+        """Whether database snapshots in git can be used: enabled (the service has a git folder), git_found,
+        configured (a remote is set), lfs_found, and message (why not, or "")."""
+        return await run(lambda: need_git().status())
+
+    @tool("read", reads)
+    async def get_git_settings() -> dict:
+        """The settings of the snapshots in git: remote_url, branch, author_name, author_email, token_username, lfs,
+        include_timestamps, and has_token (the token itself can't be read)."""
+        return await run(lambda: need_git().settings())
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    async def set_git_settings(
+        remote_url: Annotated[
+            Optional[str],
+            Field(
+                description='The remote: https://github.com/org/repo.git, a folder on the PyRI computer, or "" for none'
+            ),
+        ] = None,
+        branch: Optional[str] = None,
+        author_name: Optional[str] = None,
+        author_email: Optional[str] = None,
+        token_username: Optional[str] = None,
+        lfs: Annotated[Optional[bool], Field(description="Store images with git LFS")] = None,
+        include_timestamps: Annotated[
+            Optional[bool], Field(description="Write when and by whom each variable was last changed")
+        ] = None,
+    ) -> dict:
+        """Change some git settings; the ones not given are kept. Returns the settings. Ask the user first: the remote
+        receives the cell's whole database. The access token isn't set here: the user sets it in the WebUI's Git
+        dialog or with pyri-cli db git set-token."""
+        changes = dict(
+            remote_url=remote_url,
+            branch=branch,
+            author_name=author_name,
+            author_email=author_email,
+            token_username=token_username,
+            lfs=lfs,
+            include_timestamps=include_timestamps,
+        )
+        return await run(lambda: need_git().configure(**changes))
+
+    @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+    async def git_snapshot(
+        message: Annotated[str, Field(description="The commit message: what changed")],
+        push: Annotated[bool, Field(description="Push the commit when a remote is set")] = True,
+    ) -> dict:
+        """Snapshot the whole database (procedures, user modules, globals, images, configurations, tags) as a git
+        commit on the PyRI computer, and push it. Returns commit, nothing_to_commit, pushed, and the counts of files
+        added, changed and deleted. Can take a while."""
+        return await run(lambda: need_git().snapshot(message, push))
+
+    @tool("read", observes)
+    async def git_history(
+        count: Annotated[int, Field(description="At most this many commits", ge=1, le=200)] = 20,
+    ) -> list[dict]:
+        """The latest snapshots, newest first, after a fetch: id, message, author, author_email, time, and entries
+        (how many database entries the commit changes)."""
+        return await run(lambda: need_git().history(count))
+
+    @tool("write", writes)
+    async def git_import(
+        commit: Annotated[str, Field(description="The commit's id, or its start (git_history shows them)")],
+        select: Annotated[
+            Optional[list[str]],
+            Field(
+                description="Only these entries: paths or path prefixes (such as globals/ or procedure/pick), or globs"
+            ),
+        ] = None,
+        overwrite: Annotated[bool, Field(description="Replace the entries that differ from the database")] = False,
+        prune: Annotated[bool, Field(description="Delete what the snapshot doesn't have")] = False,
+        dry_run: Annotated[bool, Field(description="Only report what would happen (the default)")] = True,
+    ) -> dict:
+        """Restore entries from a snapshot. By default a dry run: it lists each entry's action (added, changed,
+        unchanged, deleted, skipped, error) and stores nothing. Show the user the plan and ask before running it with
+        dry_run false. Nothing is stored unless ok: an entry has an error, or differs without overwrite."""
+        return await run(lambda: need_git().import_commit(commit, select or (), overwrite, prune, dry_run))
 
     # --- Devices
 
@@ -472,9 +566,9 @@ def create_server(
         """Add a device to the active devices, as the WebUI's Add Device does: by a detected device's identifier, a
         detected service's node and service_name, or a URL. It is added to the current configuration. Refused while
         the main program runs. It takes a few seconds to connect: list_devices shows its status."""
-        return await run(
-            system_tools.add_device, nickname, device, node, service_name, url, associated_devices, replace
-        )
+        ret = await run(system_tools.add_device, nickname, device, node, service_name, url, associated_devices, replace)
+        ret["note"] = "It connects in a few seconds: list_devices shows its status"
+        return ret
 
     @tool("write", ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
     async def remove_device(
@@ -565,7 +659,7 @@ def create_server(
         subtools must always work). Client subtools run in a thread here; the others in the sandbox, as a run."""
         try:
             s, args, warning = await asyncio.to_thread(subtools.prepare, name, arguments, kinds)
-        except (SubtoolError, StoreError) as e:
+        except PyriError as e:
             raise ToolError(str(e)) from e
         wait = min(max(float(wait), 0.0), MAX_SUBTOOL_WAIT)
         if s.runs_in != "client":
@@ -574,7 +668,7 @@ def create_server(
                 check_no_client_action(f"run {name}")
             try:
                 sandbox_run = await asyncio.to_thread(sb.start_tool, name, args)
-            except StoreError as e:
+            except PyriError as e:
                 raise ToolError(str(e)) from e
             finished = await follow_run(sandbox_run, wait)
             return subtool_result(name, sandbox_run, finished, warning)
@@ -582,13 +676,11 @@ def create_server(
             check_no_client_action(f"run {name}")
             try:
                 idle_warning = await asyncio.to_thread(check_sandbox_idle, name)
-            except StoreError as e:
+            except PyriError as e:
                 raise ToolError(str(e)) from e
             warning = "; ".join(w for w in (warning, idle_warning) if w) or None
         try:
             result = await asyncio.to_thread(subtools.run_client, s, args)
-        except SubtoolError as e:
-            raise ToolError(str(e)) from e
         except Exception as e:
             message = getattr(e, "message", None) or str(e)
             raise ToolError(f"{name} failed: {type(e).__name__}: {message}") from e
@@ -700,7 +792,7 @@ def create_server(
         if sandbox is not None:
             try:
                 functions = sandbox_functions.from_sandbox(sandbox.sandbox_functions())
-            except (StoreError, ValueError) as e:
+            except (PyriError, ValueError) as e:
                 log.warning("Listing the sandbox functions of the plugins installed here: %s", e)
         return sandbox_functions.list_sandbox_functions(query, full, functions)
 
@@ -778,7 +870,7 @@ def create_server(
         if program_master is not None:
             try:
                 program, _ = program_master.read_program(MAIN_PROGRAM)
-            except StoreError:
+            except PyriError:
                 program = None
             if program is not None:
                 steps = [s["name"] for s in program["steps"] if s["procedure"] == name]
@@ -839,13 +931,13 @@ def create_server(
             raise ToolError(err)
         try:
             str_params = params_to_strings(params)
-        except StoreError as e:
+        except PyriError as e:
             raise ToolError(str(e)) from e
         t = min(float(timeout), MAX_RUN_TIMEOUT)
         # Not under the lock: the other tools keep working while a procedure runs
         try:
             sandbox_run = await asyncio.to_thread(sandbox.start_procedure, name, str_params)
-        except StoreError as e:
+        except PyriError as e:
             raise ToolError(str(e)) from e
         if await follow_run(sandbox_run, t):
             return procedure_result(name, sandbox_run)
@@ -1068,7 +1160,7 @@ def create_server(
         check_no_client_action("debug a procedure")
         try:
             await asyncio.to_thread(sb.start_output)
-        except StoreError:
+        except PyriError:
             pass
         return await unlocked(debug_tools.debug_procedure, name, params_to_strings(params or []), wait)
 
@@ -1163,7 +1255,7 @@ def create_server(
     async def resource(fn, *args):
         try:
             return await asyncio.to_thread(fn, *args)
-        except (ProcedureError, StoreError) as e:
+        except PyriError as e:
             raise ResourceError(str(e)) from e
 
     def procedure_source(name: str, blockly: bool) -> str:
@@ -1205,7 +1297,7 @@ def create_server(
         """A global variable's value (in the current configuration) and info, as get_global returns them"""
         import json
 
-        return json.dumps(await resource(system_tools.get_global, name), indent=2)
+        return json.dumps(await resource(system_tools.get_global, name, None, MAX_VALUE_CHARS), indent=2)
 
     if watcher is not None:
         from mcp import types as mcp_types

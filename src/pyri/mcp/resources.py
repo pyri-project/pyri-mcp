@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Protocol, Tuple
 
-from .store import VariableStore
+from pyri.client.variables import VariableStore
 
 logger = logging.getLogger(__name__)
 

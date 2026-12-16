@@ -5,7 +5,7 @@ import io
 import os
 import sys
 
-DEFAULT_DEVICE_MANAGER_URL = "rr+tcp://localhost:59902?service=device_manager"
+from pyri.client.connection import DEFAULT_DEVICE_MANAGER_URL
 
 
 def _protect_stdout():
@@ -72,30 +72,34 @@ def main(argv=None):
     import anyio
     from mcp.server.stdio import stdio_server
 
-    from .debug import RRDebugger
-    from .plugin_tools import ConnectionContext
-    from .program import RRProgramMaster
+    from pyri.client.connection import DeviceManagerConnection
+    from pyri.client.database_git import RRGitService
+    from pyri.client.debug import RRDebugger
+    from pyri.client.program import RRProgramMaster
+    from pyri.client.system import RRSystem
+    from pyri.client.tools import ConnectionContext
+    from pyri.client.variables import RRVariableStore
+
+    from .output import OutputSandbox
     from .resources import RRChangeSource
-    from .sandbox import RRSandbox
-    from .system import RRSystem
     from .server import create_server
-    from .store import DeviceManagerConnection, RRVariableStore
 
     connection = DeviceManagerConnection(
         device_manager_url=url, device_manager_identifier=args.device_manager_identifier
     )
-    store = RRVariableStore(connection=connection)
+    store = RRVariableStore(connection)
     server = create_server(
         store,
         os.path.abspath(args.checkout_dir),
-        RRSandbox(connection),
+        OutputSandbox(connection),
         RRProgramMaster(connection),
         RRSystem(connection),
         read_only=args.read_only,
         allow_run=args.allow_run,
         changes=RRChangeSource(connection),
-        debugger=RRDebugger(connection),
+        debugger=RRDebugger(connection, "pyri-mcp"),
         plugin_context=ConnectionContext(connection, max_jog_speed=args.max_jog_speed),
+        git=RRGitService(connection),
     )
 
     async def serve():
